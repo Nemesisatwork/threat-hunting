@@ -19,3 +19,8 @@ jobs:
 
       - name: Validate hunt metadata and query syntax
         run: python scripts/validate_hunts.py --summary
+
+      - name: Run dummy-data tests
+        run: |
+          python tests/test_hunts.py
+          python tests/test_dummy_data.py

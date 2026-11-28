@@ -25,6 +25,7 @@ Every hunt in this repository is built to be **readable, modular, and simple to 
 │   └── HUNT_TEMPLATE.md          # Standard modular hunt documentation template
 ├── scripts/
 │   └── validate_hunts.py         # Multi-platform validation script (KQL, SPL, CQL)
+├── tests/                        # Dummy-data checks of the hunt regexes and logic
 ├── kql/                          # Microsoft Sentinel & Defender XDR (Kusto Query Language)
 ├── spl/                          # Splunk Enterprise (Search Processing Language)
 ├── cql/                          # CrowdStrike Falcon LogScale / NG-SIEM (CrowdStrike Query Language)

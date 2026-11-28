@@ -5,20 +5,22 @@
 let Lookback = 14d;
 let TargetOperations = dynamic([
     "Consent to application",
-    "Add app role assignment grant to user",
     "Add delegated permission grant",
-    "Add OAuth2PermissionGrant"
+    "Add OAuth2PermissionGrant",
+    "Add app role assignment to service principal"   // application permissions (highest risk)
 ]);
+// offline_access is intentionally omitted: it appears in nearly every consent and would flag everything.
 let HighRiskPermissions = dynamic([
     "Mail.Read", "Mail.ReadWrite", "Mail.Send",
     "Files.Read.All", "Files.ReadWrite.All",
     "Sites.Read.All", "Sites.ReadWrite.All",
     "Directory.ReadWrite.All", "RoleManagement.ReadWrite.Directory",
-    "Application.ReadWrite.All", "offline_access"
+    "Application.ReadWrite.All"
 ]);
-let AllowedAppIds = dynamic([]);         // Approved enterprise App IDs (GUIDs)
-let AllowedActors = dynamic([]);         // Approved admin UPNs performing onboarding
-let OnlyShowHighRiskScopes = false;      // Set to true to filter strictly to HighRiskPermissions
+let AllowedServicePrincipalIds = dynamic([]);  // Service principal OBJECT IDs (Entra ID > Enterprise apps > Object ID), not the app/client ID
+let AllowedAppDisplayNames = dynamic([]);      // Approved app display names (weaker: names can be spoofed)
+let AllowedActors = dynamic([]);               // Approved admin UPNs performing onboarding
+let OnlyShowHighRiskScopes = false;            // Set to true to filter strictly to HighRiskPermissions
 
 // --- 2. BASE TELEMETRY & ALLOWLIST FILTERING ---
 AuditLogs
@@ -26,12 +28,18 @@ AuditLogs
 | where Category =~ "ApplicationManagement"
 | where OperationName in~ (TargetOperations)
 | extend
-    ActorUPN = tostring(InitiatedBy.user.userPrincipalName),
-    ActorIP = tostring(InitiatedBy.user.ipAddress),
+    // Consent can be initiated by a user or by an app/service principal
+    ActorUPN = coalesce(
+        tostring(InitiatedBy.user.userPrincipalName),
+        tostring(InitiatedBy.app.displayName)),
+    ActorIP = coalesce(
+        tostring(InitiatedBy.user.ipAddress),
+        tostring(InitiatedBy.app.ipAddress)),
     AppDisplayName = tostring(TargetResources[0].displayName),
-    AppId = tostring(TargetResources[0].id),
+    ServicePrincipalId = tostring(TargetResources[0].id),
     ModifiedProps = TargetResources[0].modifiedProperties
-| where array_length(AllowedAppIds) == 0 or not(AppId in~ (AllowedAppIds))
+| where array_length(AllowedServicePrincipalIds) == 0 or not(ServicePrincipalId in~ (AllowedServicePrincipalIds))
+| where array_length(AllowedAppDisplayNames) == 0 or not(AppDisplayName in~ (AllowedAppDisplayNames))
 | where array_length(AllowedActors) == 0 or not(ActorUPN in~ (AllowedActors))
 
 // --- 3. PERMISSION PARSING & RISK FLAGGING ---
@@ -43,13 +51,14 @@ AuditLogs
     "ConsentContext.IsAdminConsent",
     "DelegatedPermissionGrant.Scope",
     "ConsentAction.Permissions",
+    "AppRole.Value",
     "AppRoleAssignment.RoleDescription"
 ) or NewValue has_any (HighRiskPermissions)
 | summarize
     ConsentTimestamp = min(TimeGenerated),
     GrantedDetails = make_set(strcat(PropName, "=", NewValue), 20),
     Operations = make_set(OperationName, 10)
-    by ActorUPN, ActorIP, AppDisplayName, AppId, Result
+    by ActorUPN, ActorIP, AppDisplayName, ServicePrincipalId, Result
 | extend HasHighRiskScope = tostring(GrantedDetails) has_any (HighRiskPermissions)
 | where not(OnlyShowHighRiskScopes) or HasHighRiskScope
 

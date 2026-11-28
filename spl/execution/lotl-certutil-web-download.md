@@ -7,7 +7,7 @@ tactic: execution
 techniques:
   - T1105
   - T1140
-status: production
+status: testing
 severity: high
 author: Nemesisatwork
 date: 2026-11-26
@@ -29,13 +29,14 @@ query_file: lotl-certutil-web-download.spl
 
 ## Query Logic
 1. **Tunable Scope & Exclusions:** Searches both Sysmon (`EventCode=1`) and Windows Security (`EventCode=4688`) for `certutil.exe`.
-2. **Field Normalization:** Uses `coalesce()` so the query works regardless of whether your logs use Sysmon or Windows Security field names, and filters out internal CA URLs.
-3. **Behavioral Classification:** Labels each event as `Remote Download`, `Payload Decode`, or `Data Staging / Encode` based on the flags used.
-4. **Aggregation & Triage Output:** Groups results by host, user, and abuse type with full parent processes and command lines.
+2. **Field Normalization:** Uses `coalesce()` so the query works regardless of whether your logs use Sysmon or Windows Security field names.
+3. **Internal PKI Allowlist:** Extracts every URL host from the command line and suppresses the event only when *all* hosts are on your internal list. Adding an internal hostname as an extra argument cannot hide an external download.
+4. **Behavioral Classification:** Matches flags written with either `-` or `/` (for example `-urlcache` and `/urlcache`) and labels each event as `Remote Download`, `Payload Decode`, or `Data Staging / Encode`.
+5. **Aggregation & Triage Output:** Groups results by host, user, and abuse type with full parent processes and command lines. If both Sysmon and 4688 are indexed, `exec_count` double-counts the same execution.
 
 ### How to Adapt This Query
-- **Match your Splunk indices:** Update `(index=sysmon OR index=wineventlog)` to your environment's index names (or swap to `| tstats` against the `Endpoint.Processes` CIM data model for large environments).
-- **Allowlist internal PKI:** Update `internal-ca\.corp\.local` to your organization's internal Certificate Authority domains so routine CRL checks are excluded.
+- **Match your Splunk indices:** Update `(index=sysmon OR index=wineventlog)` to your environment's index names (or swap to `| tstats` against the `Endpoint.Processes` CIM data model for large environments). Set the time range with the time picker.
+- **Allowlist internal PKI:** Update the host regex `^(internal-ca\.corp\.local)$` in the `external_hosts` line to your internal Certificate Authority hostnames (use `|` to list several).
 
 ## Triage & Investigation Steps
 1. Read the full `command_lines` and `parent_processes` values—`certutil.exe` launched by `cmd.exe`, `powershell.exe`, or an Office app is a major red flag.

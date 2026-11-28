@@ -1,24 +1,30 @@
-``` --- 1. TUNABLE SCOPE & EXCLUSIONS (Customize index, exclusions, and thresholds) --- ```
+``` --- 1. TUNABLE SCOPE (Customize index; set the time range with the Splunk time picker or earliest=/latest=) --- ```
 index=wineventlog sourcetype="WinEventLog:Security" EventCode=4769
     Ticket_Encryption_Type=0x17
     Service_Name!="*$"
     Service_Name!="krbtgt"
-    Account_Name!="*$"
-    NOT Account_Name IN ("svc_vuln_scanner", "svc_legacy_example")
 
-``` --- 2. FIELD NORMALIZATION & TIME BUCKETING --- ```
+``` --- 2. FIELD NORMALIZATION (Account_Name is 'user@DOMAIN'; machine accounts are 'HOST$@DOMAIN') --- ```
+| eval acct=lower(replace(Account_Name, "@.*$", ""))
 | eval Client_IP=replace(Client_Address, "^::ffff:", "")
-| bin _time span=10m
 
-``` --- 3. AGGREGATION & TUNABLE THRESHOLDS --- ```
+``` --- 3. EXCLUSIONS (Machine accounts, loopback, and allowlisted accounts; keep allowlist values lowercase) --- ```
+| where NOT like(acct, "%$")
+| where Client_IP!="::1"
+| where NOT in(acct, "svc_vuln_scanner", "svc_legacy_example")
+
+``` --- 4. TIME BUCKETING & AGGREGATION --- ```
+| bin _time span=10m
 | stats
     count AS total_tgs_requests,
     dc(Service_Name) AS unique_spn_count,
     values(Service_Name) AS targeted_services
-    BY _time, Account_Name, Client_IP
-| eval min_unique_spns=3, min_total_tgs=5
-| where unique_spn_count >= min_unique_spns OR total_tgs_requests >= min_total_tgs
+    BY _time, acct, Client_IP
 
-``` --- 4. TRIAGE OUTPUT --- ```
+``` --- 5. TUNABLE THRESHOLDS (Distinct SPNs requested by one account from one IP in the window) --- ```
+| eval min_unique_spns=3
+| where unique_spn_count >= min_unique_spns
+
+``` --- 6. TRIAGE OUTPUT --- ```
 | sort - unique_spn_count, - total_tgs_requests
-| table _time, Account_Name, Client_IP, unique_spn_count, total_tgs_requests, targeted_services
+| table _time, acct, Client_IP, unique_spn_count, total_tgs_requests, targeted_services

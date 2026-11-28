@@ -6,7 +6,7 @@ product: CrowdStrike Falcon LogScale
 tactic: credential-access
 techniques:
   - T1003.001
-status: production
+status: testing
 severity: critical
 author: Nemesisatwork
 date: 2026-11-26
@@ -24,16 +24,17 @@ query_file: lsass-memory-access-dumping.cql
 ## Telemetry & Data Sources
 - **Platform / Schema:** CrowdStrike Falcon LogScale / Next-Gen SIEM (`#event_simpleName=ProcessRollup2`, `event_platform=Win`).
 - **Prerequisites:** CrowdStrike Falcon sensor deployed on Windows endpoints with Falcon Data Replicator (FDR) or LogScale telemetry ingestion.
+- **Coverage limits:** This hunt reads process-creation command lines only. It has no handle or memory-access telemetry, so dumpers that use direct syscalls or run in memory with no distinctive command line are not covered. Pair it with Falcon's own credential-access detections.
 
 ## Query Logic
 1. **Base Telemetry Scope:** Filters for Windows process creation (`ProcessRollup2` where `event_platform=Win`).
-2. **Target Binaries & Exclusions:** Narrows to utilities commonly abused for memory dumping and excludes authorized incident-response accounts.
-3. **Modular Behavior Indicators:** Uses a `case` block to tag each match clearly (`comsvcs.dll MiniDump`, `Explicit LSASS Dump Flag`, `Known Credential Dumper Binary`, `SQLDumper Full Memory Dump`).
+2. **Target Binaries & Exclusions:** A single regex on `ImageFileName` narrows to utilities commonly abused for memory dumping, and `!in(field="UserName", ...)` excludes authorized incident-response accounts.
+3. **Modular Behavior Indicators:** Uses a `case` block (first match wins) to tag each match (`comsvcs.dll MiniDump` including the `#24` ordinal form, `Explicit LSASS Dump Flag`, `Known Credential Dumper Binary`, `SQLDumper Full Memory Dump`).
 4. **Aggregation & Triage Output:** Groups hits by host, user, and method with parent process, full command line, and SHA256 hash.
 
 ### How to Adapt This Query
 - **Tune admin exclusions:** Update `!in(field="UserName", values=["authorized_ir_admin"])` with your incident response or IT support accounts that legitimately capture crash dumps.
-- **Add new dumpers:** Append new regex patterns to the `in(field="ImageFileName", ...)` list and add a matching line inside the `case { ... }` block.
+- **Add new dumpers:** Add the binary name to the alternation in the `ImageFileName=/.../i` filter and add a matching line inside the `case { ... }` block.
 
 ## Triage & Investigation Steps
 1. Check `ParentBaseFileName` and `UserName` to see who ran the command and whether it came from an interactive session, remote shell, or C2 implant.
