@@ -41,6 +41,21 @@ class TestNavigatorGenerator(unittest.TestCase):
             rc_check = nav.main(["--root", str(REPO_ROOT), "--output", str(out_file), "--check"])
             self.assertEqual(rc_check, 0)
 
+    def test_prose_technique_ids_are_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            md = Path(tmpdir) / "kql" / "execution" / "x.md"
+            md.parent.mkdir(parents=True)
+            md.write_text(
+                "---\nid: TH-KQL-9999\ntitle: X\nplatform: kql\ntactic: execution\n"
+                "techniques:\n  - T1105\n---\n\n# X\n\n## Hypothesis\nUnlike T1003, this is about downloads.\n",
+                encoding="utf-8",
+            )
+            hunts = nav.discover_hunts(Path(tmpdir))
+            self.assertEqual(len(hunts), 1)
+            self.assertEqual(hunts[0]["techniques"], ["T1105"])
+            self.assertEqual(hunts[0]["title"], "X")
+            self.assertEqual(hunts[0]["id"], "TH-KQL-9999")
+
     def test_check_mode_detects_stale_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = Path(tmpdir) / "layer.json"

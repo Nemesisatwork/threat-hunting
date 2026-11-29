@@ -17,47 +17,18 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
-import re
 import sys
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from validate_hunts import parse_frontmatter  # noqa: E402  (frontmatter is the single source of truth)
+
 PLATFORMS = ("kql", "spl", "cql")
-HUNT_ID_RE = re.compile(r"\bTH-(?:KQL|SPL|CQL)-\d{4}\b")
-TECHNIQUE_RE = re.compile(r"\bT\d{4}(?:\.\d{3})?\b")
 
 # Coverage color ramp by number of hunts covering a technique
 COLOR_SINGLE = "#9ecae1"   # 1 hunt
 COLOR_DOUBLE = "#4292c6"   # 2 hunts
 COLOR_MULTI = "#08519c"    # 3+ hunts
-
-
-def extract_title(text: str, fallback_stem: str) -> str:
-    """Extract hunt title from YAML frontmatter or first Markdown H1 heading."""
-    fm_match = re.match(r"^---\s*\n(.*?)\n---\s*\n", text, flags=re.DOTALL)
-    if fm_match:
-        for line in fm_match.group(1).splitlines():
-            m = re.match(r"^\s*title\s*:\s*['\"]?(.+?)['\"]?\s*$", line, flags=re.IGNORECASE)
-            if m:
-                return m.group(1).strip()
-
-    for line in text.splitlines():
-        if line.startswith("# "):
-            heading = line[2:].strip()
-            # Strip leading "TH-XXX-0000:" prefix if present
-            heading = re.sub(r"^TH-(?:KQL|SPL|CQL)-\d{4}\s*[:\-–—]\s*", "", heading)
-            return heading.strip()
-
-    return fallback_stem.replace("-", " ").title()
-
-
-def extract_techniques(text: str) -> list[str]:
-    """Extract unique MITRE ATT&CK technique/sub-technique IDs in sorted order."""
-    # Prefer metadata block (first 40 lines) if present, then fall back to full text
-    header_chunk = "\n".join(text.splitlines()[:40])
-    found = set(TECHNIQUE_RE.findall(header_chunk))
-    if not found:
-        found = set(TECHNIQUE_RE.findall(text))
-    return sorted(found)
 
 
 def discover_hunts(repo_root: Path) -> list[dict[str, Any]]:
@@ -73,17 +44,15 @@ def discover_hunts(repo_root: Path) -> list[dict[str, Any]]:
             if md_path.name.lower() == "readme.md":
                 continue
 
-            text = md_path.read_text(encoding="utf-8")
+            fm, _, err = parse_frontmatter(md_path.read_text(encoding="utf-8"))
+            if err or fm is None or not fm.get("techniques"):
+                continue
+
             rel_parts = md_path.relative_to(platform_dir).parts
             tactic = rel_parts[0] if len(rel_parts) > 1 else "uncategorized"
-
-            id_match = HUNT_ID_RE.search(text)
-            hunt_id = id_match.group(0) if id_match else md_path.stem.upper()
-            title = extract_title(text, md_path.stem)
-            techniques = extract_techniques(text)
-
-            if not techniques:
-                continue
+            hunt_id = str(fm.get("id", md_path.stem.upper()))
+            title = str(fm.get("title", md_path.stem))
+            techniques = sorted({str(t) for t in fm["techniques"]})
 
             hunts.append(
                 {
