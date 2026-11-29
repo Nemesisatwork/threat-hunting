@@ -76,6 +76,12 @@ def test_spl_hunts_accept_xml_field_names():
                 assert any(re.search(rf"\b{x}\b", text) for x in xml), (f.name, classic)
 
 
+def test_kerberoast_base_search_keeps_rc4_prefilter():
+    kerb = (ROOT / "spl/credential-access/kerberoasting-rc4-tgs-requests.spl").read_text()
+    base = kerb.split("\n|", 1)[0]  # everything before the first pipe = indexed search
+    assert "(Ticket_Encryption_Type=0x17 OR TicketEncryptionType=0x17)" in base
+
+
 def test_remote_exec_time_label_is_not_hardcoded_utc():
     remote = (ROOT / "spl/lateral-movement/remote-exec-wmi-winrm-psexec.spl").read_text()
     assert 'UTC"' not in remote and "%Z" in remote

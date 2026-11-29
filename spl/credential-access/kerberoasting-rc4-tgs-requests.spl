@@ -1,5 +1,6 @@
 ``` --- 1. TUNABLE SCOPE (Customize index; set the time range with the Splunk time picker or earliest=/latest=) --- ```
 index=wineventlog source="*WinEventLog:Security" EventCode=4769
+    (Ticket_Encryption_Type=0x17 OR TicketEncryptionType=0x17)
 
 ``` --- 2. FIELD NORMALIZATION (Accepts classic and XML (renderXml=true) field names; Account_Name may be 'user@DOMAIN', machine accounts 'HOST$@DOMAIN') --- ```
 | eval enc=coalesce(Ticket_Encryption_Type, TicketEncryptionType)
