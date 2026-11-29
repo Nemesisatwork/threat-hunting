@@ -71,7 +71,7 @@ def discover_hunts(repo_root: Path) -> list[dict[str, Any]]:
 def build_navigator_layer(
     hunts: list[dict[str, Any]],
     layer_name: str = "Threat Hunting Coverage",
-    attack_version: str = "17",
+    attack_version: str = "20",
 ) -> dict[str, Any]:
     """Build a MITRE ATT&CK Navigator v4.5 Enterprise layer dictionary."""
     by_technique: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -195,8 +195,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--attack-version",
-        default="17",
-        help="MITRE ATT&CK version string (default: 17; T1204.004 needs v17+).",
+        default="20",
+        help="MITRE ATT&CK version string (default: 20; T1204.004 needs v17+).",
     )
     parser.add_argument(
         "--check",
