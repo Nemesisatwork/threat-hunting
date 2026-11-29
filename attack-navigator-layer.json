@@ -1,0 +1,315 @@
+{
+  "name": "Threat Hunting Coverage",
+  "versions": {
+    "attack": "20",
+    "navigator": "5.1.0",
+    "layer": "4.5"
+  },
+  "domain": "enterprise-attack",
+  "description": "Automated ATT&CK coverage map for 9 threat hunts (KQL: 3, SPL: 3, CQL: 3) across 14 techniques.",
+  "filters": {
+    "platforms": [
+      "Windows",
+      "Linux",
+      "macOS",
+      "Identity Provider",
+      "Office Suite",
+      "SaaS",
+      "IaaS",
+      "Network Devices"
+    ]
+  },
+  "sorting": 3,
+  "layout": {
+    "layout": "side",
+    "aggregateFunction": "average",
+    "showID": true,
+    "showName": true,
+    "showAggregateScores": false,
+    "countUnscored": false
+  },
+  "hideDisabled": false,
+  "techniques": [
+    {
+      "techniqueID": "T1003.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0001 (CQL): LSASS Memory Dumping via LOLBins & Tools",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0001"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1021.006",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0003 (SPL): Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0003"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1027",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0001 (KQL): LOLBin & Encoded PowerShell Execution",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0001"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1047",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0003 (SPL): Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0003"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1053.005",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0003 (KQL): Suspicious Scheduled Task Creation from User-Writable Paths",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0003"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1059.001",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-KQL-0001 (KQL): LOLBin & Encoded PowerShell Execution",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL, KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0003, TH-KQL-0001"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1105",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL, SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0003, TH-SPL-0002"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1140",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0002"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1204.004",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0003"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1218.011",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0002 (CQL): Suspicious Rundll32 Proxy Execution",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0002"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1528",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0002 (KQL): Suspicious OAuth Application Consent Grants",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0002"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1550.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0002 (KQL): Suspicious OAuth Application Consent Grants",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0002"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1558.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0001 (SPL): Kerberoasting via RC4 TGS Requests (Event 4769)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0001"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1569.002",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0003 (SPL): Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0003"
+        }
+      ],
+      "showSubtechniques": true
+    }
+  ],
+  "gradient": {
+    "colors": [
+      "#9ecae1",
+      "#4292c6",
+      "#08519c"
+    ],
+    "minValue": 1,
+    "maxValue": 3
+  },
+  "legendItems": [
+    {
+      "label": "1 Hunt",
+      "color": "#9ecae1"
+    },
+    {
+      "label": "2 Hunts",
+      "color": "#4292c6"
+    },
+    {
+      "label": "3+ Hunts",
+      "color": "#08519c"
+    }
+  ],
+  "metadata": [],
+  "links": [],
+  "showTacticRowBackground": false,
+  "tacticRowBackground": "#dddddd",
+  "selectTechniquesAcrossTactics": true,
+  "selectSubtechniquesWithParent": false
+}

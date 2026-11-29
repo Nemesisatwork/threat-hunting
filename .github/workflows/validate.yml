@@ -24,3 +24,7 @@ jobs:
         run: |
           python tests/test_hunts.py
           python tests/test_dummy_data.py
+          python tests/test_navigator_generator.py
+
+      - name: Verify ATT&CK Navigator layer is up to date
+        run: python scripts/generate_navigator_layer.py --check

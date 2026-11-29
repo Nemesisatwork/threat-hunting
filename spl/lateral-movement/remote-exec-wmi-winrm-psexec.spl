@@ -1,0 +1,49 @@
+`comment("============================================================================")`
+`comment("Hunt ID:      TH-SPL-0003")`
+`comment("Title:        Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins")`
+`comment("Platform:     Splunk Enterprise (SPL)")`
+`comment("Tactic:       Lateral Movement (TA0008), Execution (TA0002)")`
+`comment("Technique:    T1047, T1021.006, T1569.002")`
+`comment("Time Window:  Recommended -7d@d to now")`
+`comment("============================================================================")`
+
+`comment("--- 1. Tuning & Environment Parameters ---")`
+(index=windows OR index=sysmon)
+(
+    (source="*Sysmon/Operational" EventCode=1)
+    OR (source="*WinEventLog:Security" EventCode=4688)
+)
+| eval parent_proc = lower(coalesce(ParentImage, ParentProcessName, Creator_Process_Name, ""))
+| eval child_proc  = lower(coalesce(Image, NewProcessName, New_Process_Name, Process_Name, ""))
+| eval cmdline     = coalesce(CommandLine, Process_Command_Line, "")
+| eval user_norm   = lower(coalesce(User, Account_Name, SubjectUserName, ""))
+| eval host_norm   = lower(coalesce(ComputerName, host, dest, ""))
+
+`comment("Allowlists - customize for your environment")`
+| eval is_allowed_user = if(match(user_norm, "(?i)(svc_sccm|svc_ansible|svc_monitoring|svc_qualys)"), 1, 0)
+| eval is_allowed_host = if(match(host_norm, "(?i)^(jumpbox|mgmt-srv|sccm-)"), 1, 0)
+| eval is_allowed_cmd  = if(match(cmdline, "(?i)(ccmsetup|MonitoringHost|Get-WmiObject\s+Win32_OperatingSystem)"), 1, 0)
+
+`comment("--- 2. Core Hunt Logic ---")`
+| where is_allowed_user=0 AND is_allowed_host=0 AND is_allowed_cmd=0
+| eval exec_mechanism = case(
+    match(parent_proc, "(?i)\\\\wmiprvse\.exe$"), "WMI (T1047)",
+    match(parent_proc, "(?i)\\\\wsmprovhost\.exe$"), "WinRM (T1021.006)",
+    match(parent_proc, "(?i)\\\\(psexesvc|paexec|csexec|remcomsvc)\.exe$"), "Service Exec / PsExec (T1569.002)",
+    1=1, null()
+)
+| where isnotnull(exec_mechanism)
+| where match(child_proc, "(?i)\\\\(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|whoami|nltest|net|net1|vssadmin|wbadmin)\.exe$")
+
+`comment("--- 3. Triage Output ---")`
+| stats
+    count AS exec_count,
+    earliest(_time) AS first_seen,
+    latest(_time) AS last_seen,
+    values(child_proc) AS child_processes,
+    values(cmdline) AS sample_commands,
+    values(user_norm) AS accounts
+    by host_norm, exec_mechanism
+| eval first_seen = strftime(first_seen, "%Y-%m-%d %H:%M:%S %Z"),
+       last_seen  = strftime(last_seen, "%Y-%m-%d %H:%M:%S %Z")
+| sort - exec_count

@@ -1,13 +1,13 @@
 ``` --- 1. TUNABLE SCOPE (Customize index, EventCodes; set the time range with the Splunk time picker or earliest=/latest=) --- ```
 (index=sysmon OR index=wineventlog)
     (EventCode=1 OR EventCode=4688)
-    (Image="*\\certutil.exe" OR New_Process_Name="*\\certutil.exe")
+    (Image="*\\certutil.exe" OR New_Process_Name="*\\certutil.exe" OR NewProcessName="*\\certutil.exe")
 
-``` --- 2. FIELD NORMALIZATION (Supports both Sysmon and Windows 4688) --- ```
+``` --- 2. FIELD NORMALIZATION (Supports Sysmon and Windows 4688, classic or XML field names) --- ```
 | eval cmd=coalesce(CommandLine, Process_Command_Line)
-| eval proc=coalesce(Image, New_Process_Name)
-| eval parent=coalesce(ParentImage, Creator_Process_Name)
-| eval user=coalesce(User, Account_Name)
+| eval proc=coalesce(Image, New_Process_Name, NewProcessName)
+| eval parent=coalesce(ParentImage, Creator_Process_Name, ParentProcessName)
+| eval user=coalesce(User, Account_Name, SubjectUserName)
 
 ``` --- 3. INTERNAL PKI ALLOWLIST (Suppress ONLY when every URL host is internal; edit the host regex below) --- ```
 | rex field=cmd max_match=0 "(?i)(?:https?|ftp)://(?:[^/@\s]*@)?(?<url_host>[^/:@\s\"']+)"

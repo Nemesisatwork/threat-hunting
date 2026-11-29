@@ -24,11 +24,13 @@ Every hunt in this repository is built to be **readable, modular, and simple to 
 ├── docs/
 │   └── HUNT_TEMPLATE.md          # Standard modular hunt documentation template
 ├── scripts/
-│   └── validate_hunts.py         # Multi-platform validation script (KQL, SPL, CQL)
+│   ├── validate_hunts.py         # Multi-platform validation script (KQL, SPL, CQL)
+│   └── generate_navigator_layer.py # Builds the ATT&CK Navigator layer from the hunt briefs
 ├── tests/                        # Dummy-data checks of the hunt regexes and logic
 ├── kql/                          # Microsoft Sentinel & Defender XDR (Kusto Query Language)
 ├── spl/                          # Splunk Enterprise (Search Processing Language)
 ├── cql/                          # CrowdStrike Falcon LogScale / NG-SIEM (CrowdStrike Query Language)
+├── attack-navigator-layer.json   # Generated ATT&CK Navigator coverage layer (do not edit by hand)
 └── LICENSE                       # MIT License
 ```
 
@@ -46,6 +48,9 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-SPL-0002` | SPL | Execution | `T1105`, `T1140` | [Certutil Web Download & Decode Abuse](spl/execution/lotl-certutil-web-download.md) |
 | `TH-CQL-0001` | CQL | Credential Access | `T1003.001` | [LSASS Memory Dumping via LOLBins & Tools](cql/credential-access/lsass-memory-access-dumping.md) |
 | `TH-CQL-0002` | CQL | Defense Evasion | `T1218.011` | [Suspicious Rundll32 Proxy Execution](cql/defense-evasion/suspicious-living-off-the-land-rundll32.md) |
+| `TH-KQL-0003` | KQL | Persistence | `T1053.005` | [Suspicious Scheduled Task Creation from User-Writable Paths](kql/persistence/suspicious-scheduled-task-user-path.md) |
+| `TH-SPL-0003` | SPL | Lateral Movement | `T1047`, `T1021.006`, `T1569.002` | [Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins](spl/lateral-movement/remote-exec-wmi-winrm-psexec.md) |
+| `TH-CQL-0003` | CQL | Command and Control | `T1204.004`, `T1059.001`, `T1105` | [ClickFix-Style User-Initiated Shell & Remote Payload Staging](cql/command-and-control/clickfix-runmru-powershell-c2.md) |
 
 ---
 

@@ -27,16 +27,16 @@ query_file: kerberoasting-rc4-tgs-requests.spl
 
 ## Query Logic
 1. **Tunable Scope:** Filters Event `4769` for RC4 (`0x17`) and removes `krbtgt` and machine-account service names. The time range comes from the Splunk time picker.
-2. **Field Normalization:** `Account_Name` in 4769 is `user@DOMAIN` (machine accounts are `HOST$@DOMAIN`), so the domain suffix is stripped into a lowercase `acct` field before any exclusion runs. IPv6-mapped prefixes are stripped from `Client_Address`.
+2. **Field Normalization:** Accepts both classic and XML-rendered (`renderXml=true`) field names via `coalesce()`: `Account_Name`/`TargetUserName`, `Service_Name`/`ServiceName`, `Ticket_Encryption_Type`/`TicketEncryptionType`, `Client_Address`/`IpAddress`. The account in 4769 can be `user@DOMAIN` (machine accounts are `HOST$@DOMAIN`), so the domain suffix is stripped into a lowercase `acct` field before any exclusion runs. IPv6-mapped prefixes are stripped from the client address.
 3. **Exclusions:** Drops machine accounts (`acct` ending in `$`), loopback (`::1`) and allowlisted service accounts.
 4. **Aggregation & Thresholds:** Groups into 10-minute buckets and counts total requests and distinct target services per account and source IP. Only accounts reaching `min_unique_spns` distinct services are kept. Fixed buckets can split a burst that crosses a boundary; use a smaller `span` or `streamstats time_window` if that matters.
 5. **Triage Output:** Returns a summary table sorted by the highest number of unique services targeted.
 
 ### How to Adapt This Query
-- **Change index/sourcetype:** Update `index=wineventlog sourcetype="WinEventLog:Security"` on line 2 to match your Splunk environment (e.g., `index=windows`).
+- **Change index:** Update `index=wineventlog` on line 2 to match your Splunk environment (e.g., `index=windows`). The `source="*WinEventLog:Security"` filter matches both classic (`WinEventLog:Security`) and XML (`XmlWinEventLog:Security`) sources from current Splunk Windows add-ons.
 - **Exclude legacy scanners:** Replace `"svc_vuln_scanner"` and `"svc_legacy_example"` in `NOT in(acct, ...)` with known accounts that legitimately use RC4. Use lowercase names without the `@DOMAIN` suffix.
 - **Tune sensitivity:** Adjust `min_unique_spns=3` or `bin _time span=10m` depending on your domain size.
-- **Verify field names:** Check one raw 4769 event in your environment to confirm `Account_Name`, `Client_Address` and `Ticket_Encryption_Type` are extracted as expected.
+- **Verify field names:** Check one raw 4769 event in your environment to confirm the account, client address and encryption-type fields are extracted under one of the two name sets above.
 
 ## Triage & Investigation Steps
 1. Check if `acct` is a regular user or workstation that shouldn't be enumerating multiple service SPNs.
