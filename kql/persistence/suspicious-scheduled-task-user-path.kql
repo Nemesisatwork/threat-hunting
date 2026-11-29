@@ -1,0 +1,83 @@
+// ============================================================================
+// Hunt ID:      TH-KQL-0003
+// Title:        Suspicious Scheduled Task Creation from User-Writable Paths
+// Platform:     Microsoft Defender XDR / Microsoft Sentinel (KQL)
+// Tactic:       Persistence (TA0003), Privilege Escalation (TA0004)
+// Technique:    T1053.005 - Scheduled Task/Job: Scheduled Task
+// ============================================================================
+
+// --- 1. Tuning & Environment Parameters ---
+let LookbackWindow = 7d;
+let SuspiciousPaths = dynamic([
+    "\\users\\",
+    "\\appdata\\",
+    "\\temp\\",
+    "\\programdata\\",
+    "\\public\\",
+    "\\downloads\\",
+    "\\perflogs\\"
+]);
+let SuspiciousBinaries = dynamic([
+    "powershell",
+    "pwsh",
+    "cmd.exe",
+    "mshta",
+    "wscript",
+    "cscript",
+    "rundll32",
+    "regsvr32",
+    "certutil",
+    "bitsadmin"
+]);
+let ExcludedAccounts = dynamic([
+    "NT AUTHORITY\\SYSTEM",
+    "NT AUTHORITY\\LOCAL SERVICE",
+    "NT AUTHORITY\\NETWORK SERVICE"
+]);
+let ExcludedParents = dynamic([
+    "msiexec.exe",
+    "trustedinstaller.exe",
+    "tiworker.exe",
+    "ccmexec.exe",
+    "intunemanagementextension.exe"
+]);
+let ExcludedCmdPatterns = dynamic([
+    "GoogleUpdateTask",
+    "MicrosoftEdgeUpdateTask",
+    "OneDrive Standalone Update"
+]);
+
+// --- 2. Core Hunt Logic ---
+DeviceProcessEvents
+| where Timestamp >= ago(LookbackWindow)
+| where (
+    (FileName =~ "schtasks.exe" and ProcessCommandLine has_any ("/create", "-create"))
+    or (
+        FileName in~ ("powershell.exe", "pwsh.exe")
+        and ProcessCommandLine has_any ("Register-ScheduledTask", "New-ScheduledTaskAction", "Set-ScheduledTask")
+    )
+)
+| where not(InitiatingProcessFileName in~ (ExcludedParents))
+| where not(strcat(InitiatingProcessAccountDomain, "\\", InitiatingProcessAccountName) in~ (ExcludedAccounts))
+| where not(ProcessCommandLine has_any (ExcludedCmdPatterns))
+| extend
+    MatchesUserPath = ProcessCommandLine has_any (SuspiciousPaths),
+    MatchesLOLBin = ProcessCommandLine has_any (SuspiciousBinaries),
+    RunsAsSystem = ProcessCommandLine has_any ("/ru system", "/ru \"nt authority\\system\"", "-User \"SYSTEM\"", "HighestAvailable")
+| where MatchesUserPath or MatchesLOLBin
+| extend SignalScore = iff(MatchesUserPath, 2, 0) + iff(MatchesLOLBin, 2, 0) + iff(RunsAsSystem, 2, 0)
+
+// --- 3. Triage Output ---
+| project
+    Timestamp,
+    DeviceName,
+    AccountName = strcat(InitiatingProcessAccountDomain, "\\", InitiatingProcessAccountName),
+    InitiatingProcessFileName,
+    InitiatingProcessCommandLine,
+    FileName,
+    ProcessCommandLine,
+    MatchesUserPath,
+    MatchesLOLBin,
+    RunsAsSystem,
+    SignalScore
+| sort by SignalScore desc, Timestamp desc

@@ -32,6 +32,20 @@ def test_docs_use_current_field_names():
     assert "1. Check if `Account_Name`" not in md and "min_total_tgs" not in md
 
 
+def test_remote_exec_reads_classic_4688_fields():
+    spl = (ROOT / "spl/lateral-movement/remote-exec-wmi-winrm-psexec.spl").read_text()
+    parent = re.search(r"parent_proc = .*", spl).group(0)
+    child = re.search(r"child_proc  = .*", spl).group(0)
+    assert "Creator_Process_Name" in parent and "New_Process_Name" in child
+
+
+def test_sched_task_account_exclusions_use_domain_prefix():
+    kql = (ROOT / "kql/persistence/suspicious-scheduled-task-user-path.kql").read_text()
+    block = re.search(r"let ExcludedAccounts = dynamic\(\[(.*?)\]\)", kql, re.S).group(1)
+    names = re.findall(r'"([^"]*)"', block)
+    assert names and all(n.upper().startswith("NT AUTHORITY\\\\") for n in names), names
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
