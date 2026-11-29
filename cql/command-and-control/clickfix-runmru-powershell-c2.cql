@@ -20,7 +20,7 @@
 // hidden window, encoded command, or clipboard/script-staging primitives
 | CommandLine=/(https?:\/\/|irm\s+|iwr\s+|invoke-restmethod|invoke-webrequest|downloadstring|downloadfile|iex\s*\(|-w\s+h(idden)?|-windowstyle\s+h(idden)?|-e(nc|ncodedcommand)?\s+[a-z0-9+\/=]{20,}|mshta\s+http|curl(\.exe)?\s+.*https?:\/\/)/i
 | case {
-    CommandLine=/(mshta\s+http|irm\s+http|iwr\s+http|invoke-webrequest|invoke-restmethod|downloadstring)/i | SignalCategory := "Remote Script Fetch";
+    CommandLine=/(mshta(\.exe)?["']?\s+["']?https?|(irm|iwr)\s+["']?https?|invoke-webrequest|invoke-restmethod|downloadstring)/i | SignalCategory := "Remote Script Fetch";
     CommandLine=/(-e(nc|ncodedcommand)?\s+[a-z0-9+\/=]{20,})/i | SignalCategory := "Encoded Command";
     CommandLine=/(-w\s+h(idden)?|-windowstyle\s+h(idden)?)/i | SignalCategory := "Hidden Shell Execution";
     * | SignalCategory := "Suspicious Explorer-Spawned Network Command";

