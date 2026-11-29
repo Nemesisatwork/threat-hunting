@@ -10,8 +10,8 @@
 `comment("--- 1. Tuning & Environment Parameters ---")`
 (index=windows OR index=sysmon)
 (
-    (sourcetype="XmlWinEventLog:Microsoft-Windows-Sysmon/Operational" EventCode=1)
-    OR (sourcetype="WinEventLog:Security" EventCode=4688)
+    (source="*Sysmon/Operational" EventCode=1)
+    OR (source="*WinEventLog:Security" EventCode=4688)
 )
 | eval parent_proc = lower(coalesce(ParentImage, ParentProcessName, Creator_Process_Name, ""))
 | eval child_proc  = lower(coalesce(Image, NewProcessName, New_Process_Name, Process_Name, ""))
@@ -44,6 +44,6 @@
     values(cmdline) AS sample_commands,
     values(user_norm) AS accounts
     by host_norm, exec_mechanism
-| eval first_seen = strftime(first_seen, "%Y-%m-%d %H:%M:%S UTC"),
-       last_seen  = strftime(last_seen, "%Y-%m-%d %H:%M:%S UTC")
+| eval first_seen = strftime(first_seen, "%Y-%m-%d %H:%M:%S %Z"),
+       last_seen  = strftime(last_seen, "%Y-%m-%d %H:%M:%S %Z")
 | sort - exec_count

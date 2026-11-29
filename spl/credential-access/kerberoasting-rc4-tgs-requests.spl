@@ -1,14 +1,14 @@
 ``` --- 1. TUNABLE SCOPE (Customize index; set the time range with the Splunk time picker or earliest=/latest=) --- ```
-index=wineventlog sourcetype="WinEventLog:Security" EventCode=4769
-    Ticket_Encryption_Type=0x17
-    Service_Name!="*$"
-    Service_Name!="krbtgt"
+index=wineventlog source="*WinEventLog:Security" EventCode=4769
 
-``` --- 2. FIELD NORMALIZATION (Account_Name is 'user@DOMAIN'; machine accounts are 'HOST$@DOMAIN') --- ```
-| eval acct=lower(replace(Account_Name, "@.*$", ""))
-| eval Client_IP=replace(Client_Address, "^::ffff:", "")
+``` --- 2. FIELD NORMALIZATION (Accepts classic and XML (renderXml=true) field names; Account_Name may be 'user@DOMAIN', machine accounts 'HOST$@DOMAIN') --- ```
+| eval enc=coalesce(Ticket_Encryption_Type, TicketEncryptionType)
+| eval svc=coalesce(Service_Name, ServiceName)
+| eval acct=lower(replace(coalesce(Account_Name, TargetUserName), "@.*$", ""))
+| eval Client_IP=replace(coalesce(Client_Address, IpAddress), "^::ffff:", "")
 
-``` --- 3. EXCLUSIONS (Machine accounts, loopback, and allowlisted accounts; keep allowlist values lowercase) --- ```
+``` --- 3. EXCLUSIONS (RC4 only; drop krbtgt, machine-account services and accounts, loopback, allowlisted accounts; keep allowlist values lowercase) --- ```
+| where enc="0x17" AND NOT like(svc, "%$") AND svc!="krbtgt"
 | where NOT like(acct, "%$")
 | where Client_IP!="::1"
 | where NOT in(acct, "svc_vuln_scanner", "svc_legacy_example")
@@ -17,8 +17,8 @@ index=wineventlog sourcetype="WinEventLog:Security" EventCode=4769
 | bin _time span=10m
 | stats
     count AS total_tgs_requests,
-    dc(Service_Name) AS unique_spn_count,
-    values(Service_Name) AS targeted_services
+    dc(svc) AS unique_spn_count,
+    values(svc) AS targeted_services
     BY _time, acct, Client_IP
 
 ``` --- 5. TUNABLE THRESHOLDS (Distinct SPNs requested by one account from one IP in the window) --- ```

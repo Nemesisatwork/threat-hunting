@@ -24,7 +24,7 @@ query_file: remote-exec-wmi-winrm-psexec.spl
 Once an attacker obtains valid domain credentials, they commonly pivot across endpoints using native Windows remote execution channels — WMI (`wmiprvse.exe`), WinRM (`wsmprovhost.exe`), or remote service execution tools (`psexesvc.exe`, `paexec.exe`, `remcomsvc.exe`). Because these mechanisms are built into Windows and widely used by IT administrators, individual network logons rarely trigger high-severity alerts. Hunting specifically for these remote host processes spawning interactive shells, scripting engines, or discovery/staging LOLBins surfaces active east-west lateral movement.
 
 ## Telemetry & Data Sources
-- **Platform / Schema:** Splunk Enterprise with Sysmon (`XmlWinEventLog:Microsoft-Windows-Sysmon/Operational`, `EventCode=1`) or Windows Security (`WinEventLog:Security`, `EventCode=4688`).
+- **Platform / Schema:** Splunk Enterprise with Sysmon (`source="*Sysmon/Operational"`, `EventCode=1`) or Windows Security (`source="*WinEventLog:Security"`, `EventCode=4688`). Filters use `source` so they work with current Splunk add-ons, and field names are accepted in both classic and XML (`renderXml=true`) form.
 - **Prerequisites:** Sysmon process-creation logging, or `Audit Process Creation` with command-line logging enabled for Event 4688.
 
 ## Query Logic
@@ -34,7 +34,7 @@ Once an attacker obtains valid domain credentials, they commonly pivot across en
 
 ### How to Adapt This Query
 
-1. **Indices & Sourcetypes**: Update `(index=windows OR index=sysmon)` and the `sourcetype` values to match your Splunk index naming (or swap in CIM `datamodel=Endpoint.Processes` if accelerated).
+1. **Indices & Sources**: Update `(index=windows OR index=sysmon)` and, if your channels are named differently, the `source` values to match your Splunk environment (or swap in CIM `datamodel=Endpoint.Processes` if accelerated).
 2. **`is_allowed_user`**: Replace the sample service accounts (`svc_sccm`, `svc_ansible`, `svc_monitoring`, `svc_qualys`) with your legitimate vulnerability scanners, configuration management, and monitoring accounts.
 3. **`is_allowed_host`**: Add bastion or management servers where WinRM/WMI administrative scripts are expected.
 4. **`is_allowed_cmd`**: Exclude known benign administrative one-liners that generate recurring noise in your environment.
