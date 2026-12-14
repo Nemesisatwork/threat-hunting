@@ -54,6 +54,9 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-SPL-0004` | SPL | Initial Access | `T1190` | [NemesIIS & IIS2Bleed Exploit Requests in IIS Logs](spl/initial-access/nemesiis-iis-exploit-requests.md) |
 | `TH-KQL-0004` | KQL | Initial Access | `T1190`, `T1505.003` | [NemesIIS Exploitation Footprint on IIS Servers](kql/initial-access/nemesiis-iis-w3wp-webshell.md) |
 | `TH-CQL-0004` | CQL | Execution | `T1127.001`, `T1059.003` | [NemesIIS Post-Exploitation from the IIS Worker Process](cql/execution/nemesiis-w3wp-msbuild-postexploit.md) |
+| `TH-SPL-0005` | SPL | Initial Access | `T1190` | [Vite Dev Server Exploit Requests (CVE-2026-140097)](spl/initial-access/vite-dev-server-exploit-requests.md) |
+| `TH-KQL-0005` | KQL | Initial Access | `T1190`, `T1059`, `T1105` | [Vite Dev Server RCE - Node.js Spawning Recon or Download Commands](kql/initial-access/vite-dev-server-node-exec.md) |
+| `TH-CQL-0005` | CQL | Execution | `T1059`, `T1105` | [Vite Dev Server RCE - Node.js Spawning Recon or Download Commands](cql/execution/vite-node-recon-download.md) |
 
 ---
 

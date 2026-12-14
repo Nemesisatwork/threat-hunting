@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 12 threat hunts (KQL: 4, SPL: 4, CQL: 4) across 18 techniques.",
+  "description": "Automated ATT&CK coverage map for 15 threat hunts (KQL: 5, SPL: 5, CQL: 5) across 19 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -121,6 +121,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1059",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL, KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0005, TH-KQL-0005"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
       "techniqueID": "T1059.001",
       "score": 2,
       "color": "#4292c6",
@@ -158,18 +176,18 @@
     },
     {
       "techniqueID": "T1105",
-      "score": 2,
-      "color": "#4292c6",
-      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
+      "score": 4,
+      "color": "#08519c",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
       "enabled": true,
       "metadata": [
         {
           "name": "Platforms",
-          "value": "CQL, SPL"
+          "value": "CQL, KQL, SPL"
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0003, TH-SPL-0002"
+          "value": "TH-CQL-0003, TH-CQL-0005, TH-KQL-0005, TH-SPL-0002"
         }
       ],
       "showSubtechniques": false
@@ -212,9 +230,9 @@
     },
     {
       "techniqueID": "T1190",
-      "score": 2,
-      "color": "#4292c6",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs",
+      "score": 4,
+      "color": "#08519c",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)",
       "enabled": true,
       "metadata": [
         {
@@ -223,7 +241,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-SPL-0004"
+          "value": "TH-KQL-0004, TH-KQL-0005, TH-SPL-0004, TH-SPL-0005"
         }
       ],
       "showSubtechniques": false
