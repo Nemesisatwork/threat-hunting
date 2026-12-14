@@ -37,6 +37,7 @@ query_file: vite-dev-server-node-exec.kql
 - **`ExcludedDevices`:** Add CI runners whose test suites legitimately run `curl` or `whoami` from node.
 - **`DirectTools`:** Remove `curl`/`curl.exe` if your build scripts call it through node and it floods results; the `Download` label still catches `curl` inside shell command lines.
 - **Recon label:** Matches whole words only, so `next dev --hostname` or `vite --host` do not count as recon.
+- **Recon label:** `tasklist` and `id` with arguments (`id -u`) are left out because node tooling runs them routinely; only a bare or chained `id` counts.
 - **Known gap:** a node-spawned `powershell -enc <base64>` matches no label and is dropped. Adding it without decoding risks noise from tools that launch encoded PowerShell; if you add it, review hits by hand.
 - **Indicators (dated Dec 2026, will go stale):** payload `cellbudget.exe` (SHA-256 `ed8381e7d14b8df61dc73133c030d1cce3e51c867853f192792cf5f1518516f0`), C2 `verify.windows-upgrade[.]app`, IPs 167.254.242[.]39 and 185.189.160[.]75. Search for these separately; they are not in the query logic.
 

@@ -35,6 +35,7 @@ query_file: vite-node-recon-download.cql
 ### How to Adapt This Query
 - **Allowlist hosts:** Replace `ci_runner_example` with CI runners where node legitimately runs these tools.
 - **Grandchildren:** This hunt sees only direct children of `node`. The shell's own command line (for example `cmd /c whoami`) still carries the signal. TH-KQL-0005 also checks grandchildren.
+- **Recon label:** `tasklist` and `id` with arguments (`id -u`) are left out because node tooling runs them routinely; only a bare or chained `id` counts.
 - **Known gap:** a node-spawned `powershell -enc <base64>` matches no label and is dropped. Adding it without decoding risks noise from tools that launch encoded PowerShell; if you add it, review hits by hand.
 - **Verify the regex engine:** The recon pattern uses `\x22` for a double quote. If your LogScale version rejects it, replace `\x22` with `"`.
 

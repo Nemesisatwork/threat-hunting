@@ -9,7 +9,7 @@ let ShellProcs = dynamic(["cmd.exe", "powershell.exe", "pwsh.exe", "sh", "bash",
 // Tools that are suspicious under node even with an ordinary-looking command line.
 let DirectTools = dynamic([
     "whoami.exe", "hostname.exe", "ipconfig.exe", "systeminfo.exe", "curl.exe", "certutil.exe", "bitsadmin.exe",
-    "whoami", "curl", "wget", "nc", "ncat"
+    "whoami", "curl", "wget", "nc", "ncat", "nc.exe", "ncat.exe"
 ]);
 let ExcludedDevices = dynamic([]);      // Device names where node legitimately runs these (e.g. CI runners)
 
@@ -22,10 +22,10 @@ DeviceProcessEvents
 
 // --- 3. BEHAVIOR LABELS (first match wins); a shell is kept only if its command line matches one ---
 | extend CmdSignal = case(
-    ProcessCommandLine matches regex @"(?i)/dev/tcp/|bash\s+-i\b|\bnc(at)?(\.exe)?\s.*\s-e\s|mkfifo|socat\s.*exec", "Reverse Shell",
+    ProcessCommandLine matches regex @"(?i)/dev/tcp/|(^|[\s/\x22';&|])(ba|z|da)?sh\s+-i\b|\bnc(at)?(\.exe)?\s(.*\s)?-e\s|mkfifo|socat\s.*exec|/dev/udp/", "Reverse Shell",
     ProcessCommandLine matches regex @"(?i)echo\s+ALIVE", "Watchdog Beacon (echo ALIVE)",
-    ProcessCommandLine matches regex @"(?i)\b(curl|wget)(\.exe)?\s|certutil|Net\.WebClient|DownloadString|DownloadFile|Invoke-WebRequest|\biwr\s|bitsadmin|start\s+/b\s", "Download or Payload Staging",
-    ProcessCommandLine matches regex @"(?i)(^|[\s&|;/\\\x22'])(whoami|hostname|ipconfig|ifconfig|systeminfo|tasklist|id|uname\s+-a|net\s+user)(\.exe)?([\s&|;\x22']|$)", "Recon Command",
+    ProcessCommandLine matches regex @"(?i)\b(curl|wget)(\.exe)?\s|certutil|Net\.WebClient|DownloadString|DownloadFile|Invoke-WebRequest|\biwr\s|bitsadmin|start\s+/b\s|Invoke-RestMethod|\birm\s|Start-BitsTransfer", "Download or Payload Staging",
+    ProcessCommandLine matches regex @"(?i)(^|[\s&|;/\\\x22'])(whoami|hostname|ipconfig|ifconfig|systeminfo|uname\s+-a|net\s+user)(\.exe)?([\s&|;\x22']|$)|(^|[\s&|;/\\\x22'])id(\.exe)?\s*([;&|\x22']|$)", "Recon Command",
     "")
 | where FileName in~ (DirectTools) or isnotempty(CmdSignal)
 | extend Signal = iff(isempty(CmdSignal), "Recon/Download Tool Spawned by Node", CmdSignal)

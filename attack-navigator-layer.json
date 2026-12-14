@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 15 threat hunts (KQL: 5, SPL: 5, CQL: 5) across 19 techniques.",
+  "description": "Automated ATT&CK coverage map for 19 threat hunts (KQL: 6, SPL: 7, CQL: 6) across 19 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -122,9 +122,9 @@
     },
     {
       "techniqueID": "T1059",
-      "score": 2,
-      "color": "#4292c6",
-      "comment": "TH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands",
+      "score": 3,
+      "color": "#08519c",
+      "comment": "TH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands",
       "enabled": true,
       "metadata": [
         {
@@ -133,7 +133,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0005, TH-KQL-0005"
+          "value": "TH-CQL-0005, TH-CQL-0006, TH-KQL-0005"
         }
       ],
       "showSubtechniques": false
@@ -176,9 +176,9 @@
     },
     {
       "techniqueID": "T1105",
-      "score": 4,
+      "score": 5,
       "color": "#08519c",
-      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
       "enabled": true,
       "metadata": [
         {
@@ -187,7 +187,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0003, TH-CQL-0005, TH-KQL-0005, TH-SPL-0002"
+          "value": "TH-CQL-0003, TH-CQL-0005, TH-CQL-0006, TH-KQL-0005, TH-SPL-0002"
         }
       ],
       "showSubtechniques": false
@@ -230,9 +230,9 @@
     },
     {
       "techniqueID": "T1190",
-      "score": 4,
+      "score": 7,
       "color": "#08519c",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)",
       "enabled": true,
       "metadata": [
         {
@@ -241,7 +241,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-KQL-0005, TH-SPL-0004, TH-SPL-0005"
+          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007"
         }
       ],
       "showSubtechniques": false
@@ -284,9 +284,9 @@
     },
     {
       "techniqueID": "T1505.003",
-      "score": 1,
-      "color": "#9ecae1",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells",
       "enabled": true,
       "metadata": [
         {
@@ -295,7 +295,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004"
+          "value": "TH-KQL-0004, TH-KQL-0006"
         }
       ],
       "showSubtechniques": true

@@ -57,6 +57,10 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-SPL-0005` | SPL | Initial Access | `T1190` | [Vite Dev Server Exploit Requests (CVE-2026-140097)](spl/initial-access/vite-dev-server-exploit-requests.md) |
 | `TH-KQL-0005` | KQL | Initial Access | `T1190`, `T1059`, `T1105` | [Vite Dev Server RCE - Node.js Spawning Recon or Download Commands](kql/initial-access/vite-dev-server-node-exec.md) |
 | `TH-CQL-0005` | CQL | Execution | `T1059`, `T1105` | [Vite Dev Server RCE - Node.js Spawning Recon or Download Commands](cql/execution/vite-node-recon-download.md) |
+| `TH-SPL-0006` | SPL | Initial Access | `T1190` | [Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)](spl/initial-access/drupal-fail2install-installer-reentry.md) |
+| `TH-KQL-0006` | KQL | Persistence | `T1505.003`, `T1190` | [Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells](kql/persistence/drupal-webserver-php-drop.md) |
+| `TH-CQL-0006` | CQL | Execution | `T1059`, `T1105` | [Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells](cql/execution/java-appserver-shell-spawn.md) |
+| `TH-SPL-0007` | SPL | Initial Access | `T1190` | [TeamCity Rogue Build-Agent Registration (CVE-2026-136858)](spl/initial-access/teamcity-rogue-agent-registration.md) |
 
 ---
 

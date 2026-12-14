@@ -9,10 +9,10 @@
 | !in(field="ComputerName", values=["ci_runner_example"])
 // --- 3. MODULAR BEHAVIOR INDICATORS (first match wins; a shell with no matching command line is dropped) ---
 | case {
-    CommandLine=/\/dev\/tcp\/|bash\s+-i\b|\bnc(at)?(\.exe)?\s.*\s-e\s|mkfifo|socat\s.*exec/i | Signal := "Reverse Shell";
+    CommandLine=/\/dev\/tcp\/|(^|[\s\/\x22';&|])(ba|z|da)?sh\s+-i\b|\bnc(at)?(\.exe)?\s(.*\s)?-e\s|mkfifo|socat\s.*exec|\/dev\/udp\//i | Signal := "Reverse Shell";
     CommandLine=/echo\s+ALIVE/i | Signal := "Watchdog Beacon (echo ALIVE)";
-    CommandLine=/\b(curl|wget)(\.exe)?\s|certutil|Net\.WebClient|DownloadString|DownloadFile|Invoke-WebRequest|\biwr\s|bitsadmin|start\s+\/b\s/i | Signal := "Download or Payload Staging";
-    CommandLine=/(^|[\s&|;\/\\\x22'])(whoami|hostname|ipconfig|ifconfig|systeminfo|tasklist|id|uname\s+-a|net\s+user)(\.exe)?([\s&|;\x22']|$)/i | Signal := "Recon Command";
+    CommandLine=/\b(curl|wget)(\.exe)?\s|certutil|Net\.WebClient|DownloadString|DownloadFile|Invoke-WebRequest|\biwr\s|bitsadmin|start\s+\/b\s|Invoke-RestMethod|\birm\s|Start-BitsTransfer/i | Signal := "Download or Payload Staging";
+    CommandLine=/(^|[\s&|;\/\\\x22'])(whoami|hostname|ipconfig|ifconfig|systeminfo|uname\s+-a|net\s+user)(\.exe)?([\s&|;\x22']|$)|(^|[\s&|;\/\\\x22'])id(\.exe)?\s*([;&|\x22']|$)/i | Signal := "Recon Command";
     ImageFileName=/[\\\/](whoami|hostname|ipconfig|systeminfo|curl|wget|certutil|bitsadmin|nc|ncat)(\.exe)?$/i | Signal := "Recon/Download Tool Spawned by Node";
 }
 // --- 4. AGGREGATION & TRIAGE OUTPUT ---
