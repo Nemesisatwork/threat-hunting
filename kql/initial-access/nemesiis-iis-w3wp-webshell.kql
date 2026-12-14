@@ -28,7 +28,7 @@ let Pages = DeviceFileEvents
 | where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp)$"
 | where FolderPath has_any (WebRoots)
 | extend Signal = iff(FileName matches regex @"(?i)^_vti_[0-9a-f]{6}\.aspx$", "Keyed web shell name (_vti_<hex>.aspx)", "w3wp wrote a script page"),
-         Detail = strcat(FolderPath);
+         Detail = FolderPath;
 
 // --- 4. TRIAGE OUTPUT ---
 union Children, Pages

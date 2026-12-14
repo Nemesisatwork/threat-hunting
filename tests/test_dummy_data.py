@@ -553,6 +553,20 @@ def test_teamcity_spl_agent_requests():
         assert teamcity_spl(uri=uri, client=ip)[0] is None, (uri, ip)
 
 
+def test_spl_correlations_are_windowed_and_null_safe():
+    # eventstats BY skips rows whose BY fields are null, so fillnull must come first;
+    # whole-window per-client correlation joins unrelated requests days apart.
+    drupal = _read("spl/initial-access/drupal-fail2install-installer-reentry.spl")
+    assert drupal.index("| fillnull") < drupal.index("| eventstats")
+    nemesiis = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
+    assert re.search(r"bin _time AS win span=\w+", nemesiis) and re.search(r"eventstats .* BY client, win", nemesiis)
+
+
+def test_drupal_kql_has_device_allowlist():
+    kql = _read("kql/persistence/drupal-webserver-php-drop.kql")
+    assert "let ExcludedDevices" in kql and "in~ (ExcludedDevices)" in kql
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

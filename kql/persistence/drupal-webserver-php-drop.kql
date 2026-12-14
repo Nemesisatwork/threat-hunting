@@ -9,10 +9,12 @@ let PhpFileRx = @"(?i)\.(php\d?|pht(ml)?|phar)$";
 let TwigCacheRx = @"(?i)[\\/]files[\\/]php[\\/]twig[\\/][^\\/]+[\\/][^\\/]+\.php$";                                    // Drupal's compiled Twig templates
 let SettingsRx = @"(?i)[\\/]sites[\\/][^\\/]+[\\/]settings(\.local)?\.php$";
 let PublicFilesRx = @"(?i)[\\/]sites[\\/][^\\/]+[\\/]files[\\/]";
+let ExcludedDevices = dynamic([]);      // Device names where the web server legitimately writes PHP (e.g. dev/staging sites)
 
 // --- 2. PHP FILES WRITTEN BY THE WEB SERVER (composer runs and the Twig cache excluded) ---
 DeviceFileEvents
 | where Timestamp > ago(Lookback)
+| where not(DeviceName in~ (ExcludedDevices))
 | where ActionType in ("FileCreated", "FileModified", "FileRenamed") and FileName matches regex PhpFileRx
 | where InitiatingProcessFileName matches regex WebProcRx
 | where not(InitiatingProcessCommandLine has "composer") and not(FolderPath matches regex TwigCacheRx)
