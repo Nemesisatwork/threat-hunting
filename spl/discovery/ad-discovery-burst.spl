@@ -1,0 +1,44 @@
+``` --- 1. TUNABLE SCOPE (Sysmon process creation or Security 4688 with command-line logging; set the time range with the Splunk time picker) --- ```
+(index=windows OR index=sysmon)
+(
+    (source="*Sysmon/Operational" EventCode=1)
+    OR (source="*WinEventLog:Security" EventCode=4688)
+)
+
+``` --- 2. FIELD NORMALIZATION (Sysmon Image/CommandLine/ParentImage/User; 4688 XML NewProcessName/CommandLine/ParentProcessName/SubjectUserName or classic New_Process_Name/Process_Command_Line/Creator_Process_Name/Account_Name) --- ```
+| eval proc=lower(coalesce(Image, NewProcessName, New_Process_Name, ""))
+| eval parent=lower(coalesce(ParentImage, ParentProcessName, Creator_Process_Name, ""))
+| eval cmd=coalesce(CommandLine, Process_Command_Line, "")
+| eval cl=lower(proc." ".cmd)
+| eval user_norm=lower(replace(coalesce(User, SubjectUserName, mvindex(Account_Name, 0), "unknown"), "^.*\\\\", ""))
+| eval host_norm=lower(coalesce(Computer, ComputerName, host, "unknown"))
+
+``` --- 3. EXCLUSIONS (Management agents whose children are expected inventory commands: SCCM/MECM and Intune, plus the powershell/cmd wrappers they start, matched on the Sysmon ParentCommandLine script path; add your RMM or EDR agents here) --- ```
+| where NOT match(parent, "(?i)^[a-z]:\\\\windows\\\\(ccm\\\\ccmexec|ccmsetup\\\\ccmsetup)\.exe$|^[a-z]:\\\\program files( \(x86\))?\\\\microsoft intune management extension\\\\(microsoft\.management\.services\.intunewindowsagent|agentexecutor)\.exe$")
+| where NOT match(lower(coalesce(ParentCommandLine, "")), "[a-z]:\\\\windows\\\\(ccm|ccmcache|imecache)\\\\|[a-z]:\\\\program files( \(x86\))?\\\\microsoft intune management extension\\\\")
+
+``` --- 4. DISCOVERY CATEGORIES (One flag per category so a chained one-liner counts every category it touches; net/net1 must be a whole command, not dotnet or netsh) --- ```
+| eval c_trust=if(match(cl, "(?i)nltest(\.exe)?\"?\s.*/(domain_trusts|dclist|trusted_domains)|get-adtrust|get-(net)?(domain|forest)trust|objectc(lass|ategory)=trusteddomain|getalltrustrelationships|microsoft_domaintruststatus|objectc(lass|ategory)\W+-eq\W+trusteddomain"), "Domain Trust", null())
+| eval c_priv=if(match(cl, "(?i)(^|[^\w.-])net1?(\.exe)?\"?\s+(group|localgroup)\b(?!.*/(add|del)).*(\s/do[a-z]*\b|domain admins|enterprise admins|schema admins|administrators)|get-(adgroup|netgroup|domaingroup)member|ds(query|get)(\.exe)?\"?\s+group\b|get-adgroup\b.*(domain|enterprise|schema) admins"), "Privileged Group", null())
+| eval c_acct=if(match(cl, "(?i)(^|[^\w.-])net1?(\.exe)?\"?\s+(users?|accounts)(?!.*/(add|del))(\s.*)?\s/do[a-z]*\b|dsquery(\.exe)?\"?\s+(user|computer)\b|get-(ad|net|domain)(user|computer)\b|win32_useraccount|wmic(\.exe)?\"?\s.*useraccount|adsisearcher|directoryservices\.directorysearcher|root\W+directory\W+ldap|\bds_(user|group|computer)\b"), "Domain Accounts", null())
+| eval c_tool=if(match(cl, "(?i)adfind|sharphound|invoke-bloodhound|--collectionmethods?\b|-sc\s+(trustdmp|dcmodes|domainlist|adinfo|dclist)|\s-gcb\b|\s-c\s+\"?[\w,]*\b(all|default|dconly|session|localadmin|trusts|group|acl|objectprops|loggedon|computeronly)\"?(?=\s+-|\s*$|\s*[&|;>])|--zipfilename|\s-f\s+\"?[(&|!]*objectc(lass|ategory)="), "AD Recon Tool", null())
+| eval c_host=if(match(cl, "(?i)whoami(\.exe)?\"?(\s+[/-]\w+)*\s+[/-](all|groups)\b|ipconfig(\.exe)?\"?\s+[/-]all|systeminfo|(^|[^\w.-])arp(\.exe)?\"?\s+-a\b|(^|[^\w.-])route(\.exe)?\"?\s+print|(^|[^\w.-])net1?(\.exe)?\"?\s+view\b|quser|(^|[^\w.-])query(\.exe)?\"?\s+user"), "Host & Network", null())
+| eval category=mvappend(c_trust, c_priv, c_acct, c_tool, c_host)
+| where isnotnull(category)
+
+``` --- 5. BURST WINDOW (shortcut: fixed 10m bins split a burst that crosses a bin edge; use streamstats time_window=10m if that matters) --- ```
+| bin _time span=10m
+| stats
+    dc(category) AS category_count,
+    values(category) AS categories,
+    values(cmd) AS commands,
+    values(parent) AS parents,
+    count AS process_count
+    BY _time, host_norm, user_norm
+
+``` --- 6. TUNABLE THRESHOLD (Distinct categories per host+user per window; any AD recon tool is a finding on its own) --- ```
+| eval min_categories=3
+| where category_count >= min_categories OR isnotnull(mvfind(categories, "AD Recon Tool"))
+| eval finding=if(isnotnull(mvfind(categories, "AD Recon Tool")), "AD Recon Tool", "Discovery Burst")
+| sort - category_count, - process_count
+| table _time, host_norm, user_norm, finding, category_count, categories, process_count, commands, parents

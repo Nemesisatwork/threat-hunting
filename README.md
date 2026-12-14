@@ -61,6 +61,10 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-KQL-0006` | KQL | Persistence | `T1505.003`, `T1190` | [Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells](kql/persistence/drupal-webserver-php-drop.md) |
 | `TH-CQL-0006` | CQL | Execution | `T1059`, `T1105` | [Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells](cql/execution/java-appserver-shell-spawn.md) |
 | `TH-SPL-0007` | SPL | Initial Access | `T1190` | [TeamCity Rogue Build-Agent Registration (CVE-2026-136858)](spl/initial-access/teamcity-rogue-agent-registration.md) |
+| `TH-KQL-0007` | KQL | Impact | `T1490` | [Inhibit System Recovery - Shadow Copy, Boot Recovery and Backup Catalog Destruction](kql/impact/inhibit-system-recovery.md) |
+| `TH-CQL-0007` | CQL | Defense Evasion | `T1562.001` | [Microsoft Defender Tampering - Protection Disabled, Exclusions, Service Stop or Policy Registry](cql/defense-evasion/defender-tampering.md) |
+| `TH-SPL-0008` | SPL | Credential Access | `T1003.006` | [DCSync - Directory Replication Rights Used by a Non-DC Account (Event 4662)](spl/credential-access/dcsync-replication-from-non-dc.md) |
+| `TH-SPL-0009` | SPL | Discovery | `T1482`, `T1087.002`, `T1069.002` | [Active Directory Discovery Burst - Trusts, Privileged Groups, Domain Accounts and AD Recon Tools](spl/discovery/ad-discovery-burst.md) |
 
 ---
 

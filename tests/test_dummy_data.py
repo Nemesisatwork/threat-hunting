@@ -303,7 +303,8 @@ def cql_label(rel, parent, image, cmd):
     """Apply a CQL hunt's parent/image/CommandLine filters and first-match case labels."""
     cql = _read(rel)
     assert cql, f"{rel} missing"
-    if not re.search(re.search(r"ParentBaseFileName=/(.*)/i", cql).group(1), parent, re.I):
+    parent_filter = re.search(r"ParentBaseFileName=/(.*)/i", cql)
+    if parent_filter and not re.search(parent_filter.group(1), parent, re.I):
         return None
     if not re.search(re.search(r"^\| ImageFileName=/(.*)/i", cql, re.M).group(1), image, re.I):
         return None
@@ -566,6 +567,413 @@ def test_drupal_kql_has_device_allowlist():
     kql = _read("kql/persistence/drupal-webserver-php-drop.kql")
     assert "let ExcludedDevices" in kql and "in~ (ExcludedDevices)" in kql
 
+
+# ---------- T1490 Inhibit System Recovery (KQL) ----------
+RECOVERY_CASES = [  # (FileName, ProcessCommandLine, InitiatingProcessFileName, expected label substring or None)
+    ("vssadmin.exe", "vssadmin.exe Delete Shadows /All /Quiet", "cmd.exe", "Shadow Copy Deletion"),
+    ("cmd.exe", 'cmd.exe /c "C:\\Windows\\System32\\vssadmin.exe" delete shadows /for=c: /oldest', "evil.exe", "Shadow Copy Deletion"),
+    ("WMIC.exe", "wmic shadowcopy delete /nointeractive", "cmd.exe", "Shadow Copy Deletion"),
+    ("wmic.exe", "wmic.exe SHADOWCOPY where \"ID='{4B1C2F3A-0000-1111-2222-333344445555}'\" DELETE", "cmd.exe", "Shadow Copy Deletion"),
+    ("powershell.exe", "powershell -c \"Get-WmiObject Win32_Shadowcopy | ForEach-Object {$_.Delete();}\"", "cmd.exe", "Shadow Copy Deletion"),
+    ("pwsh.exe", "pwsh -c Get-CimInstance Win32_ShadowCopy | Remove-CimInstance", "explorer.exe", "Shadow Copy Deletion"),
+    ("cmd.exe", "cmd /c echo delete shadows all | diskshadow", "evil.exe", "Shadow Copy Deletion"),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=c: /on=c: /maxsize=401MB", "cmd.exe", "Shadow Storage Shrunk"),
+    ("vssadmin.exe", "VSSADMIN Resize ShadowStorage /For=D: /On=D: /MaxSize=320000", "cmd.exe", "Shadow Storage Shrunk"),
+    ("bcdedit.exe", "bcdedit /set {default} recoveryenabled No", "cmd.exe", "Boot Recovery Disabled"),
+    ("bcdedit.exe", 'bcdedit.exe /set "{default}" bootstatuspolicy IgnoreAllFailures', "powershell.exe", "Boot Recovery Disabled"),
+    ("wbadmin.exe", "wbadmin delete catalog -quiet", "cmd.exe", "Backup Deletion"),
+    ("WBADMIN.EXE", "wbadmin DELETE SYSTEMSTATEBACKUP -keepVersions:0", "cmd.exe", "Backup Deletion"),
+    ("wbadmin.exe", "wbadmin delete backup -keepVersions:0 -quiet", "cmd.exe", "Backup Deletion"),
+    # benign look-alikes
+    ("vssadmin.exe", "vssadmin list shadows", "cmd.exe", None),
+    ("vssadmin.exe", "vssadmin create shadow /for=C:", "cmd.exe", None),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=C: /on=D: /maxsize=UNBOUNDED", "mmc.exe", None),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=C: /on=C: /maxsize=20%", "cmd.exe", None),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=C: /on=D: /maxsize=50GB", "cmd.exe", None),
+    ("bcdedit.exe", "bcdedit /enum", "cmd.exe", None),
+    ("bcdedit.exe", "bcdedit /set {default} recoveryenabled yes", "cmd.exe", None),
+    ("wbadmin.exe", "wbadmin start backup -backupTarget:E: -include:C: -quiet", "svchost.exe", None),
+    ("wbadmin.exe", "wbadmin get versions", "cmd.exe", None),
+    ("wmic.exe", "wmic shadowcopy list brief", "cmd.exe", None),
+    ("wmic.exe", "wmic shadowcopy call create Volume=C:\\", "cmd.exe", None),
+    ("powershell.exe", "powershell Get-CimInstance Win32_ShadowCopy | Select-Object ID", "cmd.exe", None),
+    ("vssadmin.exe", "vssadmin delete shadows /for=c: /oldest", "VeeamAgent.exe", None),  # excluded backup parent
+    ("powershell.exe", 'powershell -c "Get-WBBackupSet | Remove-WBBackupSet -Force"', "cmd.exe", "Backup Deletion"),
+    ("powershell.exe", 'powershell -c "Get-WmiObject Win32_ShadowCopy | ForEach-Object Delete"', "cmd.exe", "Shadow Copy Deletion"),
+    ("powershell.exe", "powershell gwmi win32_shadowcopy | % Delete", "cmd.exe", "Shadow Copy Deletion"),
+    ("wbadmin.exe", "wbadmin delete systemstatebackup -keepVersions:0 -quiet", "cmd.exe", "Backup Deletion"),
+    ("wbadmin.exe", "wbadmin delete systemstatebackup -keepVersions:3 -quiet", "taskeng.exe", None),  # retention job
+    ("wbadmin.exe", "wbadmin delete backup -keepVersions:10 -quiet", "taskeng.exe", None),
+    ("bcdedit.exe", "bcdedit -set {default} recoveryenabled no", "cmd.exe", "Boot Recovery Disabled"),
+    ("bcdedit.exe", "bcdedit.exe -set {default} bootstatuspolicy ignoreallfailures", "cmd.exe", "Boot Recovery Disabled"),
+    ("cmd.exe", "cmd.exe /c bcdedit/set {default} recoveryenabled no", "evil.exe", "Boot Recovery Disabled"),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=c: /on=c: /maxsize=419430400", "cmd.exe", "Shadow Storage Shrunk"),
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=D: /on=D: /maxsize=107374182400", "cmd.exe", None),  # 100 GB in bytes
+    ("vssadmin.exe", "vssadmin resize shadowstorage /for=D: /on=D: /maxsize=51200MB", "cmd.exe", None),  # 50 GB in MB
+    ("wbadmin.exe", "wbadmin delete systemstatebackup -deleteOldest -quiet", "taskeng.exe", None),  # retention job
+    ("vssadmin.exe", "vssadmin delete shadowstorage /for=C: /on=C: /quiet", "cmd.exe", "Shadow Copy Deletion"),
+    ("vssadmin.exe", "vssadmin list shadowstorage", "cmd.exe", None),
+    ("bcdedit.exe", "bcdedit /set {default} bootstatuspolicy IgnoreBootFailures", "cmd.exe", "Boot Recovery Disabled"),
+    ("bcdedit.exe", 'bcdedit /set {default} recoveryenabled "No"', "cmd.exe", "Boot Recovery Disabled"),
+    ("bcdedit.exe", "bcdedit /set {default} bootstatuspolicy DisplayAllFailures", "cmd.exe", None),
+    ("powershell.exe", 'powershell.exe -NoProfile -Command "$t = New-WBBackupTarget -VolumePath E:; Remove-WBBackupSet -BackupTarget $t -KeepVersions 7 -Force"', "taskeng.exe", None),  # retention job
+    ("powershell.exe", 'powershell -c "Remove-WBBackupSet -KeepVersions 0 -Force"', "cmd.exe", "Backup Deletion"),
+]
+
+
+def recovery_kql(proc, cmd, parent):
+    kql = _read("kql/impact/inhibit-system-recovery.kql")
+    assert kql, "Inhibit System Recovery KQL hunt missing"
+    if proc.lower() not in _kql_list(kql, "RecoveryProcs") or parent.lower() in _kql_list(kql, "ExcludedParents"):
+        return None
+    labels = re.findall(r'ProcessCommandLine matches regex @"([^"]+)", "([^"]+)"', kql)
+    assert labels, "no case() labels parsed"
+    label = next((label for rx_, label in labels if re.search(rx_, cmd)), None)
+    for sig, rx_ in re.findall(r'where not\(Signal == "([^"]+)" and ProcessCommandLine matches regex @"([^"]+)"\)', kql):
+        if label == sig and re.search(rx_, cmd):
+            return None
+    return label
+
+
+def test_recovery_kql_labels():
+    for proc, cmd, parent, want in RECOVERY_CASES:
+        got = recovery_kql(proc, cmd, parent)
+        assert (got is None) if want is None else (got and want in got), (cmd, got, want)
+
+
+def test_recovery_kql_escalates_on_two_labels():
+    kql = _read("kql/impact/inhibit-system-recovery.kql")
+    assert "bin(Timestamp, BurstWindow)" in kql and 'iff(SignalCount >= 2, "critical", "high")' in kql
+
+
+# ---------- T1562.001 Defender tampering (CQL) ----------
+SYS32 = r"\Device\HarddiskVolume3\Windows\System32" + "\\"
+PS = SYS32 + r"WindowsPowerShell\v1.0\powershell.exe"
+MPCMD = r"\Device\HarddiskVolume3\Program Files\Windows Defender\MpCmdRun.exe"
+DEFENDER_CASES = [  # (image, CommandLine, expected label substring or None)
+    (PS, "powershell Set-MpPreference -DisableRealtimeMonitoring $true", "Protection Disabled"),
+    (PS, "powershell.exe -c \"Set-MpPreference -DisableRealtimeMonitoring 1\"", "Protection Disabled"),
+    (PS, "powershell set-mppreference -drtm $True -dbm $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableRealtimeMonitoring:$true", "Protection Disabled"),
+    (r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh -c Set-MpPreference -DisableBehaviorMonitoring $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableIOAVProtection $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableScriptScanning 1", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableBlockAtFirstSeen $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -MAPSReporting 0", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -SubmitSamplesConsent NeverSend", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -SubmitSamplesConsent 2", "Protection Disabled"),
+    (PS, "powershell Add-MpPreference -ExclusionPath 'C:\\'", "Broad or User-Writable Exclusion"),
+    (PS, 'powershell Add-MpPreference -ExclusionPath "C:\\Users\\Public\\Downloads"', "Broad or User-Writable Exclusion"),
+    (PS, "powershell Add-MpPreference -ExclusionPath $env:TEMP", "Broad or User-Writable Exclusion"),
+    (PS, "powershell Add-MpPreference -ExclusionExtension .exe", "Broad or User-Writable Exclusion"),
+    (PS, "powershell Add-MpPreference -ExclusionExtension \"ps1\"", "Broad or User-Writable Exclusion"),
+    (PS, r"powershell Add-MpPreference -ExclusionProcess C:\ProgramData\svc\upd.exe", "Broad or User-Writable Exclusion"),
+    (PS, r"powershell Add-MpPreference -ExclusionPath D:\Builds\agent", "Defender Exclusion Added"),
+    (SYS32 + "sc.exe", "sc stop WinDefend", "WinDefend Service"),
+    (SYS32 + "sc.exe", "sc.exe config WinDefend start= disabled", "WinDefend Service"),
+    (SYS32 + "net.exe", "net stop \"WinDefend\"", "WinDefend Service"),
+    (SYS32 + "net1.exe", "C:\\Windows\\system32\\net1 stop windefend", "WinDefend Service"),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 1 /f', "Policy Registry"),
+    (SYS32 + "reg.exe", 'reg.exe ADD "HKLM\\Software\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection" /v DisableRealtimeMonitoring /t REG_DWORD /d 1 /f', "Policy Registry"),
+    (MPCMD, '"C:\\Program Files\\Windows Defender\\MpCmdRun.exe" -RemoveDefinitions -All', "Definitions Removed"),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinDefend" /v Start /t REG_DWORD /d 4 /f', "WinDefend Service"),
+    (PS, "powershell Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinDefend' -Name Start -Value 4", "WinDefend Service"),
+    (PS, 'powershell -c "Get-Service WinDefend | Stop-Service -Force"', "WinDefend Service"),
+    (PS, "powershell gsv windefend | spsv -Force", "WinDefend Service"),
+    (PS, "powershell Get-Service WinDefend | Set-Service -StartupType Disabled", "WinDefend Service"),
+    (PS, "powershell Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Add -Arguments @{ExclusionPath=@('C:\\')}", "MSFT_MpPreference"),
+    (PS, "powershell Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Set -Arguments @{DisableRealtimeMonitoring=$true}", "MSFT_MpPreference"),
+    (SYS32 + "net.exe", 'net stop "Microsoft Defender Antivirus Service"', "WinDefend Service"),
+    (SYS32 + "net.exe", 'net stop "Windows Defender Antivirus Service"', "WinDefend Service"),
+    (PS, 'powershell Stop-Service -DisplayName "Microsoft Defender Antivirus Service" -Force', "WinDefend Service"),
+    (PS, "powershell Set-MpPreference \u2013DisableRealtimeMonitoring $true", "Protection Disabled"),  # en dash
+    (PS, "powershell Add-MpPreference \u2014ExclusionPath C:\\", "Broad or User-Writable Exclusion"),  # em dash
+    (PS, "powershell Add-MpPreference \u2015ExclusionPath D:\\Builds\\agent", "Defender Exclusion Added"),  # horizontal bar
+    (PS, "powershell Set-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name DisableAntiSpyware 1", "Policy Registry"),
+    (PS, "powershell sp 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' DisableAntiSpyware 1", "Policy Registry"),
+    (PS, "powershell Set-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection' -Name DisableScanOnRealtimeEnable -Value 1", "Policy Registry"),
+    (PS, "powershell Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name DisableAntiSpyware -Value 1", "Policy Registry"),
+    (PS, "powershell Add-MpPreference -ExclusionPath 'D:\\SQLData'; Write-Output 'Defender exclusion added: D:\\SQLData'", "Defender Exclusion Added"),
+    (PS, "powershell Add-MpPreference -ExclusionPath 'D:\\Apps\\Agent'; Remove-Item $env:TEMP\\agent_setup -Recurse -Force", "Defender Exclusion Added"),
+    (PS, "powershell.exe Set-Service -StartupType Disabled -Name WinDefend", "WinDefend Service"),
+    (PS, "powershell.exe Set-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinDefend -Value 4 -Name Start", "WinDefend Service"),
+    (PS, "powershell.exe Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Value 1 -Name DisableAntiSpyware", "Policy Registry"),
+    (PS, "powershell.exe Set-MpPreference -HighThreatDefaultAction 6 -SevereThreatDefaultAction 6 -ModerateThreatDefaultAction 6 -LowThreatDefaultAction 6 -Force", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -SevereThreatDefaultAction NoAction", "Protection Disabled"),
+    (PS, "powershell Add-MpPreference -ExclusionPath 'D:\\SQLData'; Remove-MpPreference -ExclusionExtension '.exe'", "Defender Exclusion Added"),
+    (PS, "powershell Set-MpPreference -SevereThreatDefaultAction Quarantine", None),
+    (PS, "powershell.exe Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Value 0 -Name DisableAntiSpyware", None),
+    (PS, "powershell Set-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WinDefend -Name Start -Value 2; Set-ItemProperty -Path HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Spooler -Name Start -Value 4", None),
+    (PS, "powershell Set-MpPreference -PUAProtection Enabled; Remove-MpPreference -ExclusionPath 'C:\\Temp'", None),
+    (PS, "powershell -c $p = Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference; $exclusionPaths = $p.ExclusionPath; $exclusionPaths | Out-File C:\\ProgramData\\inv\\defender.txt", None),
+    (PS, "powershell Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -MethodName Remove -Arguments @{ExclusionPath=@('C:\\Temp')}", None),
+    # benign look-alikes
+    (PS, "powershell.exe -ExecutionPolicy Bypass -Command \"Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name DisableAntiSpyware -Value 0; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name PUAProtection -Value 1\"", None),
+    (PS, "powershell reg add 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' /v DisableAntiSpyware /t REG_DWORD /d 0 /f; reg add 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\MpEngine' /v MpEnablePus /t REG_DWORD /d 1 /f", None),
+    (PS, 'powershell.exe -Command "Stop-Service -Name wuauserv -Force; Start-Service WinDefend"', None),
+    (PS, "powershell Invoke-CimMethod -ClassName MSFT_MpPreference -MethodName Set -Arguments @{DisableRealtimeMonitoring=$false}", None),
+    (PS, "powershell Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference", None),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SYSTEM\\CurrentControlSet\\Services\\WinDefend" /v Start /t REG_DWORD /d 2 /f', None),
+    (PS, "powershell Get-Service WinDefend | Start-Service", None),
+    (PS, "powershell Get-MpPreference", None),
+    (PS, "powershell Set-MpPreference -DisableRealtimeMonitoring $false", None),
+    (PS, "powershell Set-MpPreference -DisableRealtimeMonitoring 0", None),
+    (PS, "powershell Set-MpPreference -MAPSReporting 2 -SubmitSamplesConsent 1", None),
+    (PS, "powershell Update-MpSignature", None),
+    (PS, "powershell Set-MpPreference -ScanScheduleDay 0", None),
+    (PS, "powershell Add-MpPreference -AttackSurfaceReductionRules_Ids 56a863a9-875e-4185-98a7-b882c64b5ce5 -AttackSurfaceReductionRules_Actions Enabled", None),
+    (PS, r"powershell Add-MpPreference -AttackSurfaceReductionOnlyExclusions C:\Tools\app.exe", None),
+    (PS, r"powershell Remove-MpPreference -ExclusionPath C:\Temp", None),
+    (MPCMD, '"C:\\Program Files\\Windows Defender\\MpCmdRun.exe" -SignatureUpdate', None),
+    (MPCMD, "MpCmdRun.exe -RemoveDefinitions -DynamicSignatures", None),
+    (SYS32 + "sc.exe", "sc query WinDefend", None),
+    (SYS32 + "sc.exe", "sc config WinDefend start= auto", None),
+    (SYS32 + "reg.exe", 'reg query "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender"', None),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 0 /f', None),
+    # tester findings: CIM -Name alias and piped CimClass
+    (PS, "powershell Invoke-CimMethod -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -Name Set -Arguments @{DisableRealtimeMonitoring=$true}", "MSFT_MpPreference"),
+    (PS, "powershell Get-CimClass -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference | Invoke-CimMethod -MethodName Set -Arguments @{DisableRealtimeMonitoring=$true}", "MSFT_MpPreference"),
+    # threat default action aliases, Unknown level, per-threat-ID Allow
+    (PS, "powershell Set-MpPreference -htdefac Allow -stdefac Allow", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -UnknownThreatDefaultAction Allow", "Protection Disabled"),
+    (PS, "powershell Add-MpPreference -ThreatIDDefaultAction_Ids 2147735505 -ThreatIDDefaultAction_Actions Allow", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -HighThreatDefaultAction Quarantine", None),
+    # policy forms of routinely-taking-action, script scanning and block-at-first-sight
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender" /v DisableRoutinelyTakingAction /t REG_DWORD /d 1 /f', "Policy Registry"),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Real-Time Protection" /v DisableScriptScanning /t REG_DWORD /d 1 /f', "Policy Registry"),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Spynet" /v DisableBlockAtFirstSeen /t REG_DWORD /d 1 /f', "Policy Registry"),
+    (SYS32 + "reg.exe", 'reg add "HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows Defender" /v DisableRoutinelyTakingAction /t REG_DWORD /d 0 /f', None),
+    # intrusion prevention and archive scanning
+    (r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh -c Set-MpPreference -dips 1", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableIntrusionPreventionSystem $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -DisableArchiveScanning $true", "Protection Disabled"),
+    (PS, "powershell Set-MpPreference -dips $false", None),
+    # Set-Service -Status Stopped
+    (PS, "powershell Set-Service -Name WinDefend -Status Stopped", "WinDefend Service"),
+    (PS, "powershell Set-Service -Name WinDefend -Status Running", None),
+    # statement bounds: sc config across ';' and policy re-enable followed by a check
+    (PS, 'powershell.exe -c "sc.exe config WinDefend start= auto; sc.exe config DiagTrack start= disabled"', None),
+    (PS, "powershell.exe -ExecutionPolicy Bypass -Command \"Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name DisableAntiSpyware -Value 0 -Type DWord; if ((Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender').DisableAntiSpyware -eq 1) { exit 1 } else { exit 0 }\"", None),
+    (PS, "powershell New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows Defender' -Name DisableAntiSpyware -Value 1 -PropertyType DWord -Force", "Policy Registry"),
+]
+
+
+def test_defender_tampering_cql():
+    for image, cmd, want in DEFENDER_CASES:
+        got = cql_label("cql/defense-evasion/defender-tampering.cql", "explorer.exe", image, cmd)
+        assert (got is None) if want is None else (got and want in got), (cmd, got, want)
+
+
+
+# ---------- T1003.006 DCSync from a non-DC account (SPL) ----------
+def dcsync_spl(acct, props, properties=None):
+    """props is the event _raw; properties emulates the extracted Properties field (classic: first line only)."""
+    spl = _read("spl/credential-access/dcsync-replication-from-non-dc.spl")
+    assert spl, "DCSync SPL hunt missing"
+    excluded = [x for grp in re.findall(r"NOT in\(acct, ([^)]*)\)", spl) for x in re.findall(r'"([^"]+)"', grp)]
+    sync = [x for grp in re.findall(r"NOT like\(acct, ([^)]*)\)", spl) for x in re.findall(r'"([^"]+)"', grp)]
+    acct = acct.lower()
+    if acct in excluded or any(acct.startswith(x.rstrip("%")) for x in sync):
+        return None
+    base = spl.split("EventCode=4662", 1)[1].split("```", 1)[0]
+    if not any(t.lower() in props.lower() for t in re.findall(r'"([^"]+)"', base)):
+        return None  # indexed prefilter
+    if properties and "coalesce(mvjoin(Properties" in spl:
+        props = properties
+    labels = re.findall(r'match\(props, "((?:[^"\\]|\\.)*)"\), "([^"]+)"', spl)
+    assert labels, "no case() labels parsed"
+    return next((label for rx_, label in labels if re.search(py(rx_), props.lower())), None)
+
+
+ALL, GET, FILT = "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2", "89e95b76-444d-4c62-991a-0facbeda640c"
+
+
+def test_dcsync_spl():
+    cases = [
+        ("jdoe", "%%7688 {" + ALL.upper() + "} {19195a5b-6da0-11d0-afd3-00c04fd930c9}", "Get-Changes-All"),
+        ("jdoe", "%%7688 " + GET + " " + ALL, "Get-Changes-All"),  # no braces, both rights
+        ("WS01$", "%%7688 {" + GET + "}", "DS-Replication-Get-Changes"),  # non-DC machine account
+        ("svc_backup", "%%7688 {" + FILT + "}", "Filtered-Set"),
+        ("DC01$", "%%7688 {" + ALL + "}", None),
+        ("MSOL_1a2b3c4d5e6f", "%%7688 {" + ALL + "}", None),
+        ("jdoe", "%%7685 {bf967a86-0de6-11d0-a285-00aa003049e2}", None),
+        ("jdoe", "%%7688 {1131f6ad-9c07-11d1-f79f-00c04fc2dcd3}", None),  # off-by-one GUID
+        ("MSOL_1a2b3c4d5e6f_bkp", "%%7688 {" + ALL + "}", "Get-Changes-All"),  # prefix look-alike of the allowlisted connector
+        ("msolX1a2b3c4d5e6f", "%%7688 {" + ALL + "}", "Get-Changes-All"),
+        ("eviladmin", "\tProperties:\t\tControl Access\n\t{" + ALL + "}\n\t{19195a5b-6da0-11d0-afd3-00c04fd930c9}", "Get-Changes-All", "Control Access"),
+        ("eviladmin", "Properties: Control Access  Replicating Directory Changes All  domainDNS", "Get-Changes-All"),  # evt_resolve_ad_obj=1
+        ("eviladmin", "Properties: Control Access  Replicating Directory Changes In Filtered Set  domainDNS", "Filtered-Set"),
+        ("eviladmin", "Properties: Control Access  Replicating Directory Changes  domainDNS", "DS-Replication-Get-Changes"),
+    ]
+    for acct, props, want, *properties in cases:
+        got = dcsync_spl(acct, props, *properties)
+        assert (got is None) if want is None else (got and want in got), (acct, props, got, want)
+
+
+# ---------- T1482 / T1087.002 / T1069.002 AD discovery burst (SPL) ----------
+def discovery_cats(image, cmd, parent="explorer.exe", parent_cmd=""):
+    spl = _read("spl/discovery/ad-discovery-burst.spl")
+    assert spl, "AD discovery SPL hunt missing"
+    excl = spl_matches(spl)[0].replace("\\\\", "\\")  # SPL string unescape, as below
+    pcl = re.search(r'match\(lower\(coalesce\(ParentCommandLine, ""\)\), "((?:[^"\\]|\\.)*)"\)', spl)
+    assert pcl, "ParentCommandLine exclusion missing"
+    excl_cmd = pcl.group(1).replace("\\\\", "\\")  # SPL string unescape: "\\\\" is regex \\ (one literal backslash)
+    if re.search(excl, parent.lower()) or re.search(excl_cmd, parent_cmd.lower()):
+        return set()
+    cl = (image + " " + cmd).lower()
+    cats = re.findall(r'eval c_\w+=if\(match\(cl, "((?:[^"\\]|\\.)*)"\), "([^"]+)"', spl)
+    assert len(cats) >= 5, "category evals not parsed"
+    return {label for rx_, label in cats if re.search(py(rx_), cl)}
+
+
+def discovery_burst(events):
+    spl = _read("spl/discovery/ad-discovery-burst.spl")
+    assert spl, "AD discovery SPL hunt missing"
+    need = int(re.search(r"eval min_categories=(\d+)", spl).group(1))
+    groups = defaultdict(set)
+    for t, host, user, image, cmd, parent, *pcmd in events:
+        groups[(t // 600, host, user)] |= discovery_cats(image, cmd, parent, *pcmd)
+    return {k[1:]: v for k, v in groups.items() if len(v) >= need or "AD Recon Tool" in v}
+
+
+S32 = "c:\\windows\\system32\\"
+
+
+def test_ad_discovery_categories():
+    cases = [
+        (S32 + "nltest.exe", "nltest /domain_trusts /all_trusts", "Domain Trust"),
+        (S32 + "nltest.exe", "nltest.exe /dclist:corp.local", "Domain Trust"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-ADTrust -Filter *", "Domain Trust"),
+        (S32 + "dsquery.exe", 'dsquery * -filter "(objectClass=trustedDomain)" -attr *', "Domain Trust"),
+        (S32 + "net.exe", 'net group "domain admins" /domain', "Privileged Group"),
+        (S32 + "net1.exe", 'C:\\Windows\\system32\\net1  group "Enterprise Admins" /domain', "Privileged Group"),
+        (S32 + "net.exe", "net localgroup administrators", "Privileged Group"),
+        (S32 + "net.exe", "net user /domain", "Domain Accounts"),
+        (S32 + "dsquery.exe", "dsquery computer -limit 0", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-ADComputer -Filter *", "Domain Accounts"),
+        ("c:\\users\\public\\af.exe", 'AdFind.exe -f "(objectcategory=person)"', "AD Recon Tool"),
+        ("c:\\temp\\sh.exe", "SharpHound.exe --CollectionMethods All", "AD Recon Tool"),
+        (S32 + "whoami.exe", "whoami /all", "Host & Network"),
+        (S32 + "ipconfig.exe", "ipconfig /all", "Host & Network"),
+        (S32 + "systeminfo.exe", "systeminfo", "Host & Network"),
+        (S32 + "arp.exe", "arp -a", "Host & Network"),
+        (S32 + "route.exe", "route print", "Host & Network"),
+        (S32 + "net.exe", "net view /all", "Host & Network"),
+        (S32 + "quser.exe", "quser", "Host & Network"),
+        (S32 + "net.exe", "net user /dom", "Domain Accounts"),
+        (S32 + "net.exe", "net user /DOMA", "Domain Accounts"),
+        (S32 + "net.exe", 'net group "Domain Computers" /domain', "Privileged Group"),
+        (S32 + "net.exe", 'net group "Domain Controllers" /domain', "Privileged Group"),
+        (S32 + "net.exe", 'net group /dom "Domain Admins"', "Privileged Group"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell -c net group 'Domain Admins' /domain", "Privileged Group"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-DomainTrust", "Domain Trust"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", 'powershell Get-DomainGroupMember -Identity "Domain Admins"', "Privileged Group"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-DomainUser -Properties samaccountname", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-NetComputer", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", 'powershell Get-NetGroupMember "Domain Admins"', "Privileged Group"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell ([System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()).GetAllTrustRelationships()", "Domain Trust"),
+        (S32 + "dsquery.exe", 'dsquery * -filter "(objectCategory=trustedDomain)" -attr *', "Domain Trust"),
+        ("c:\\users\\public\\svc.exe", "C:\\Users\\Public\\svc.exe -gcb -sc trustdmp", "AD Recon Tool"),
+        ("c:\\users\\public\\svc.exe", "C:\\Users\\Public\\svc.exe -c All --zipfilename x.zip", "AD Recon Tool"),
+        (S32 + "wbem\\wmic.exe", "wmic useraccount get name,sid", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", 'powershell ([adsisearcher]"(objectCategory=user)").FindAll()', "Domain Accounts"),
+        (S32 + "ipconfig.exe", "ipconfig -all", "Host & Network"),
+        (S32 + "net.exe", "net users /domain", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell -c \"Get-CimInstance -ClassName Win32_UserAccount -Filter 'Domain=CORP'\"", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell gwmi win32_useraccount", "Domain Accounts"),
+        (S32 + "whoami.exe", "whoami -all", "Host & Network"),
+        (S32 + "whoami.exe", "whoami -groups", "Host & Network"),
+        ("c:\\users\\public\\svc.exe", "svc.exe -f \"(objectcategory=person)\" > ad_users.txt", "AD Recon Tool"),
+        ("c:\\users\\public\\s.exe", "s.exe -c Group,LocalAdmin,Session,Trusts", "AD Recon Tool"),
+        ("c:\\users\\public\\s.exe", "s.exe -c \"All\"", "AD Recon Tool"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell (New-Object DirectoryServices.DirectorySearcher(\"(objectCategory=user)\")).FindAll()", "Domain Accounts"),
+        # benign look-alikes
+        (S32 + "net.exe", "net user newhire P@ssw0rd! /add /domain", None),
+        (S32 + "net.exe", 'net group "Domain Admins" bob /add /domain', None),
+        (S32 + "net.exe", "net use Z: \\\\fs01\\users /persistent:yes", None),
+        ("c:\\program files\\dotnet\\dotnet.exe", "dotnet user-secrets list", None),
+        (S32 + "netsh.exe", "netsh interface ip show config", None),
+        (S32 + "whoami.exe", "whoami", None),
+        (S32 + "net.exe", "net localgroup administrators bob /add", None),
+        (S32 + "net.exe", "net user bob", None),
+        (S32 + "ipconfig.exe", "ipconfig /flushdns", None),
+        # tester findings
+        (S32 + "dsquery.exe", 'dsquery group -name "Domain Admins"', "Privileged Group"),
+        (S32 + "dsget.exe", 'dsget group "CN=Domain Admins,CN=Users,DC=corp,DC=local" -members', "Privileged Group"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-ADGroup 'Domain Admins' -Properties member", "Privileged Group"),
+        (S32 + "wbem\\wmic.exe", "wmic /namespace:\\\\root\\MicrosoftActiveDirectory path Microsoft_DomainTrustStatus get TrustedDomain", "Domain Trust"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-CimInstance -Namespace root/MicrosoftActiveDirectory -ClassName Microsoft_DomainTrustStatus", "Domain Trust"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-ADObject -Filter 'ObjectClass -eq \"trustedDomain\"'", "Domain Trust"),
+        (S32 + "wbem\\wmic.exe", "wmic /namespace:\\\\root\\directory\\ldap path ds_user get ds_samaccountname", "Domain Accounts"),
+        (S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell Get-WmiObject -Namespace root\\directory\\ldap -Class ds_group", "Domain Accounts"),
+        ("c:\\users\\public\\svc.exe", 'C:\\Users\\Public\\svc.exe -f "(&(objectcategory=person)(samaccountname=*))"', "AD Recon Tool"),
+        ("c:\\users\\public\\svc.exe", "svc.exe -sc adinfo", "AD Recon Tool"),
+        ("c:\\users\\public\\upd.exe", "C:\\Users\\Public\\upd.exe -c Default --OutputDirectory C:\\Users\\Public", "AD Recon Tool"),
+        ("c:\\users\\public\\upd.exe", "upd.exe -c Group,ACL,ObjectProps", "AD Recon Tool"),
+        ("c:\\users\\public\\s.exe", "s.exe -c all -d corp.local", "AD Recon Tool"),
+        ("c:\\users\\public\\s.exe", 's.exe -c "Session,LocalAdmin" --zipfilename a.zip', "AD Recon Tool"),
+        ("c:\\users\\public\\s.exe", "s.exe -c dconly,trusts", "AD Recon Tool"),
+        (S32 + "whoami.exe", "whoami /user /groups", "Host & Network"),
+        (S32 + "whoami.exe", "whoami.exe /PRIV /ALL", "Host & Network"),
+        (S32 + "shutdown.exe", 'shutdown.exe -r -t 3600 -c "All open applications will be closed for patching"', None),
+        (S32 + "shutdown.exe", 'shutdown -r -f -t 300 -c "Session will end: maintenance window"', None),
+        (S32 + "curl.exe", "curl.exe -s -c session.txt -b session.txt https://intranet.corp.local/api/login", None),
+    ]
+    for image, cmd, want in cases:
+        got = discovery_cats(image, cmd)
+        assert (not got) if want is None else want in got, (cmd, got, want)
+    chained = discovery_cats(S32 + "cmd.exe", 'cmd /c whoami /groups & nltest /domain_trusts & net group "domain admins" /domain')
+    assert len(chained) == 3, chained
+    # "dsquery user" is one category, not also Host & Network via "query user"
+    assert discovery_cats(S32 + "dsquery.exe", "dsquery user -name jdoe") == {"Domain Accounts"}
+    assert discovery_cats(S32 + "query.exe", "query user") == {"Host & Network"}
+    assert not discovery_cats(S32 + "whoami.exe", "whoami /all", "C:\\Windows\\CCM\\CcmExec.exe")
+    assert not discovery_cats(S32 + "ipconfig.exe", "ipconfig /all", "C:\\Program Files (x86)\\Microsoft Intune Management Extension\\AgentExecutor.exe")
+    assert not discovery_cats(S32 + "whoami.exe", "whoami /all", "C:\\Program Files (x86)\\Microsoft Intune Management Extension\\Microsoft.Management.Services.IntuneWindowsAgent.exe")
+    # agent image names outside their install folders are not excluded
+    assert "Privileged Group" in discovery_cats(S32 + "net.exe", 'net group "domain admins" /domain', "C:\\Users\\Public\\ccmexec.exe")
+    assert discovery_cats(S32 + "ipconfig.exe", "ipconfig /all", "C:\\Users\\Public\\agentexecutor.exe")
+    # agent folder names outside the real install roots are not excluded
+    for pcmd in ["cmd.exe /c C:\\ProgramData\\ccm\\recon.bat",
+                 "powershell.exe -File C:\\Users\\bob\\AppData\\Local\\Temp\\IMECache\\x.ps1",
+                 'cmd /c "C:\\Windows\\Temp\\ccmcache\\r.cmd"']:
+        assert "Privileged Group" in discovery_cats(S32 + "net.exe", 'net group "domain admins" /domain', S32 + "cmd.exe", pcmd), pcmd
+
+
+def test_ad_discovery_burst():
+    n = S32 + "net.exe"
+    attack = [
+        (10, "ws01", "jdoe", S32 + "whoami.exe", "whoami /all", "cmd.exe"),
+        (60, "ws01", "jdoe", S32 + "nltest.exe", "nltest /domain_trusts", "cmd.exe"),
+        (120, "ws01", "jdoe", n, 'net group "domain admins" /domain', "cmd.exe"),
+        (121, "ws01", "jdoe", S32 + "net1.exe", 'net1 group "domain admins" /domain', n),
+    ]
+    assert ("ws01", "jdoe") in discovery_burst(attack)
+    assert ("srv9", "svc") in discovery_burst([(5, "srv9", "svc", "c:\\temp\\adfind.exe", "adfind -sc trustdmp", "cmd.exe")])
+    benign = [
+        (10, "ws02", "it", S32 + "ipconfig.exe", "ipconfig /all", "cmd.exe"),
+        (20, "ws02", "it", S32 + "whoami.exe", "whoami /all", "cmd.exe"),
+        (30, "ws03", "admin", n, 'net group "domain admins" /domain', "cmd.exe"),
+        (40, "ws04", "bob", n, "net use H: \\\\fs01\\home\\bob", "gpscript.exe"),
+        (50, "ws05", "SYSTEM", S32 + "systeminfo.exe", "systeminfo", "C:\\Windows\\CCM\\CcmExec.exe"),
+        (51, "ws05", "SYSTEM", S32 + "nltest.exe", "nltest /dclist:corp", "C:\\Windows\\CCM\\CcmExec.exe"),
+        (52, "ws05", "SYSTEM", n, "net user /domain", "C:\\Windows\\CCM\\CcmExec.exe"),
+        (10, "ws06", "amy", S32 + "whoami.exe", "whoami /all", "cmd.exe"),  # 3 categories but spread over 3 windows
+        (700, "ws06", "amy", S32 + "nltest.exe", "nltest /domain_trusts", "cmd.exe"),
+        (1400, "ws06", "amy", n, "net user /domain", "cmd.exe"),
+        # SCCM / Intune scripts: discovery binaries are children of a powershell wrapper the agent started
+        (60, "ws07", "SYSTEM", n, "net.exe localgroup administrators", S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell.exe -File C:\\Windows\\CCM\\ScriptStore\\LocalAdminAudit.ps1"),
+        (61, "ws07", "SYSTEM", S32 + "nltest.exe", "nltest.exe /dclist:corp.local", S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell.exe -File C:\\Windows\\CCM\\ScriptStore\\LocalAdminAudit.ps1"),
+        (62, "ws07", "SYSTEM", S32 + "systeminfo.exe", "systeminfo.exe", S32 + "windowspowershell\\v1.0\\powershell.exe", "powershell.exe -File C:\\Windows\\CCM\\ScriptStore\\LocalAdminAudit.ps1"),
+        (60, "ws08", "SYSTEM", S32 + "whoami.exe", "whoami /groups", S32 + "windowspowershell\\v1.0\\powershell.exe", '"powershell.exe" -NoProfile -executionPolicy bypass -file "C:\\Windows\\IMECache\\HealthScripts\\abc_1\\detect.ps1"'),
+        (61, "ws08", "SYSTEM", n, "net localgroup administrators", S32 + "windowspowershell\\v1.0\\powershell.exe", '"powershell.exe" -NoProfile -executionPolicy bypass -file "C:\\Windows\\IMECache\\HealthScripts\\abc_1\\detect.ps1"'),
+        (62, "ws08", "SYSTEM", n, "net user jdoe /domain", S32 + "windowspowershell\\v1.0\\powershell.exe", '"powershell.exe" -NoProfile -executionPolicy bypass -file "C:\\Windows\\IMECache\\HealthScripts\\abc_1\\detect.ps1"'),
+        # SCCM package program run from ccmcache by a cmd wrapper
+        (60, "ws09", "SYSTEM", n, "net localgroup administrators", S32 + "cmd.exe", 'C:\\WINDOWS\\system32\\cmd.exe /c "C:\\WINDOWS\\ccmcache\\4\\inventory.cmd"'),
+        (61, "ws09", "SYSTEM", S32 + "wbem\\wmic.exe", "wmic useraccount get name,sid,disabled", S32 + "cmd.exe", 'C:\\WINDOWS\\system32\\cmd.exe /c "C:\\WINDOWS\\ccmcache\\4\\inventory.cmd"'),
+        (62, "ws09", "SYSTEM", S32 + "ipconfig.exe", "ipconfig /all", S32 + "cmd.exe", 'C:\\WINDOWS\\system32\\cmd.exe /c "C:\\WINDOWS\\ccmcache\\4\\inventory.cmd"'),
+    ]
+    assert discovery_burst(benign) == {}, discovery_burst(benign)
 
 if __name__ == "__main__":
     failed = 0
