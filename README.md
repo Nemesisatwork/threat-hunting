@@ -20,7 +20,7 @@ Every hunt in this repository is built to be **readable, modular, and simple to 
 .
 ├── .github/
 │   └── workflows/
-│       └── validate.yml          # Automated metadata & query syntax checks
+│       └── validate.yml          # CI checks on every push/PR; GitHub Release on v* tags
 ├── docs/
 │   └── HUNT_TEMPLATE.md          # Standard modular hunt documentation template
 ├── scripts/
@@ -51,6 +51,21 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-KQL-0003` | KQL | Persistence | `T1053.005` | [Suspicious Scheduled Task Creation from User-Writable Paths](kql/persistence/suspicious-scheduled-task-user-path.md) |
 | `TH-SPL-0003` | SPL | Lateral Movement | `T1047`, `T1021.006`, `T1569.002` | [Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins](spl/lateral-movement/remote-exec-wmi-winrm-psexec.md) |
 | `TH-CQL-0003` | CQL | Command and Control | `T1204.004`, `T1059.001`, `T1105` | [ClickFix-Style User-Initiated Shell & Remote Payload Staging](cql/command-and-control/clickfix-runmru-powershell-c2.md) |
+| `TH-SPL-0004` | SPL | Initial Access | `T1190` | [NemesIIS & IIS2Bleed Exploit Requests in IIS Logs](spl/initial-access/nemesiis-iis-exploit-requests.md) |
+| `TH-KQL-0004` | KQL | Initial Access | `T1190`, `T1505.003` | [NemesIIS Exploitation Footprint on IIS Servers](kql/initial-access/nemesiis-iis-w3wp-webshell.md) |
+| `TH-CQL-0004` | CQL | Execution | `T1127.001`, `T1059.003` | [NemesIIS Post-Exploitation from the IIS Worker Process](cql/execution/nemesiis-w3wp-msbuild-postexploit.md) |
+
+---
+
+## CI/CD
+
+- **CI (every push and pull request):** `.github/workflows/validate.yml` validates hunt metadata and query syntax, runs the dummy-data tests, and fails if `attack-navigator-layer.json` is out of date.
+- **CD (on a version tag):** pushing a tag such as `v1.2.0` re-runs the checks and then publishes a GitHub Release with `attack-navigator-layer.json` and `hunts.zip` (all queries and briefs) attached.
+
+```powershell
+git tag v1.2.0
+git push origin v1.2.0
+```
 
 ---
 

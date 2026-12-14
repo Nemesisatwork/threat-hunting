@@ -60,7 +60,8 @@ CLASSIC_TO_XML = {
 
 
 def test_spl_hunts_filter_on_source_not_sourcetype():
-    for f in SPL_FILES:
+    # Only Windows event-log hunts: their add-on moved the channel into `source`. IIS logs keep ms:iis:* sourcetypes.
+    for f in (f for f in SPL_FILES if "EventCode" in f.read_text()):
         assert "sourcetype=" not in f.read_text(), f.name
     kerb = (ROOT / "spl/credential-access/kerberoasting-rc4-tgs-requests.spl").read_text()
     remote = (ROOT / "spl/lateral-movement/remote-exec-wmi-winrm-psexec.spl").read_text()

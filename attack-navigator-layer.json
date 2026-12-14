@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 9 threat hunts (KQL: 3, SPL: 3, CQL: 3) across 14 techniques.",
+  "description": "Automated ATT&CK coverage map for 12 threat hunts (KQL: 4, SPL: 4, CQL: 4) across 18 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -139,6 +139,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1059.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0004 (CQL): NemesIIS Post-Exploitation from the IIS Worker Process",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0004"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1105",
       "score": 2,
       "color": "#4292c6",
@@ -157,6 +175,24 @@
       "showSubtechniques": false
     },
     {
+      "techniqueID": "T1127.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0004 (CQL): NemesIIS Post-Exploitation from the IIS Worker Process",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0004"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1140",
       "score": 1,
       "color": "#9ecae1",
@@ -170,6 +206,24 @@
         {
           "name": "Hunts",
           "value": "TH-SPL-0002"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1190",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL, SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0004, TH-SPL-0004"
         }
       ],
       "showSubtechniques": false
@@ -206,6 +260,24 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0002"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1505.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0004"
         }
       ],
       "showSubtechniques": true

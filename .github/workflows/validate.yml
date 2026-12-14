@@ -3,7 +3,11 @@ name: Validate Threat Hunts
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   validate:
@@ -28,3 +32,22 @@ jobs:
 
       - name: Verify ATT&CK Navigator layer is up to date
         run: python scripts/generate_navigator_layer.py --check
+
+  release:
+    # CD: only on version tags, and only after every check above passed.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Bundle hunts
+        run: zip -r hunts.zip kql spl cql docs attack-navigator-layer.json README.md LICENSE
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" attack-navigator-layer.json hunts.zip --generate-notes --title "$GITHUB_REF_NAME"

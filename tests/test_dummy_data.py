@@ -154,6 +154,85 @@ def test_clickfix_labels():
     assert not re.search(rx, "powershell -c Get-Date", re.I)
 
 
+# ---------- NemesIIS / IIS2Bleed (IIS W3C logs, SPL) ----------
+def _read(rel):
+    p = ROOT / rel
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def iis_signals(uri, query=""):
+    spl = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
+    assert spl, "NemesIIS SPL hunt missing"
+    full = f"{uri}?{query}"
+    score = int(len(uri) > int(re.search(r"sig_long=if\(len\(uri\)>(\d+)", spl).group(1)))
+    for name, field, rx in re.findall(r'eval (sig_\w+)=if\(match\((uri|full), "((?:[^"\\]|\\.)*)"\)', spl):
+        if name == "sig_shortname_404":
+            continue
+        rx = re.sub(r"\\x\{([0-9A-Fa-f]{4})\}", r"\\u\1", py(rx))  # PCRE \x{HHHH} -> Python \uHHHH
+        score += int(bool(re.search(rx, uri if field == "uri" else full)))
+    return score, int(re.search(r"eval min_score=(\d+)", spl).group(1))
+
+
+def test_nemesiis_request_shape():
+    exploit = "/:%E2%80%9D,1)" + "/..." * 8 + "/Windows/WinSxS/amd64_aspnet_webadmin/default.aspx"
+    score, min_score = iis_signals(exploit)
+    assert score >= min_score, score
+    cookieless = "/(X(1)S(abc))" + "/..." * 4 + "/default.aspx"
+    assert iis_signals(cookieless)[0] >= min_score
+    for benign in ("/api/products/search", "/assets/" + "a" * 300 + ".js", "/shop/item/42"):
+        assert iis_signals(benign, "q=" + "x" * 400 + "&page=2")[0] < min_score, benign
+
+
+def test_iis2bleed_short_name_probe():
+    spl = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
+    rx = py(re.search(r'eval sig_shortname_404=if\(status=404 AND match\(uri, "((?:[^"\\]|\\.)*)"\)', spl).group(1))
+    assert re.search(rx, "/WEB~1.CON") and re.search(rx, "/APP_DA~1/x")
+    assert not re.search(rx, "/web.config") and not re.search(rx, "/about")
+
+
+# ---------- NemesIIS post-exploitation (CQL, Falcon) ----------
+def nemesiis_cql(parent, image, cmd):
+    cql = _read("cql/execution/nemesiis-w3wp-msbuild-postexploit.cql")
+    assert cql, "NemesIIS CQL hunt missing"
+    parent_rx = re.search(r"ParentBaseFileName=/(.*)/i", cql).group(1)
+    image_rx = re.search(r"^\| ImageFileName=/(.*)/i", cql, re.M).group(1)
+    if not (re.search(parent_rx, parent, re.I) and re.search(image_rx, image, re.I)):
+        return None
+    for line in cql[cql.index("| case {"):].splitlines()[1:]:
+        m = re.search(r'(ImageFileName|CommandLine)=/(.*)/i \| Signal := "([^"]+)"', line)
+        if m and re.search(m.group(2), image if m.group(1) == "ImageFileName" else cmd, re.I):
+            return m.group(3)
+        if line.strip().startswith("*"):
+            return re.search(r'"([^"]+)"', line).group(1)
+    return None
+
+
+def test_nemesiis_cql_post_exploitation():
+    sys32 = r"\Device\HarddiskVolume3\Windows\System32"
+    net = r"\Device\HarddiskVolume3\Windows\Microsoft.NET\Framework64\v4.0.30319"
+    assert "MSBuild" in nemesiis_cql("w3wp.exe", net + r"\MSBuild.exe", r"MSBuild.exe C:\ProgramData\DeviceHealth_ab12cd34ef\project.xml")
+    assert "Machine Key" in nemesiis_cql("w3wp.exe", sys32 + r"\reg.exe", r"reg query HKLM\SOFTWARE\Microsoft\ASP.NET\4.0.30319.0 /s /f AutoGenKeys")
+    assert "Scheduled Task" in nemesiis_cql("w3wp.exe", sys32 + r"\schtasks.exe", r"schtasks /create /tn \Microsoft\Windows\DeviceHealth\D1a2b3c4d5e /tr x")
+    assert "Temp" in nemesiis_cql("w3wp.exe", sys32 + r"\cmd.exe", r"cmd.exe /c whoami > C:\Windows\TEMP\o_a1b2c3.txt")
+    assert "Shell or Recon" in nemesiis_cql("w3wp.exe", sys32 + r"\whoami.exe", "whoami /all")
+    assert nemesiis_cql("w3wp.exe", net + r"\vbc.exe", "vbc.exe /noconfig @x.cmdline") is None  # normal ASP.NET compile
+    assert nemesiis_cql("w3wp.exe", net + r"\csc.exe", "csc.exe /noconfig @x.cmdline") is None
+    assert nemesiis_cql("explorer.exe", sys32 + r"\cmd.exe", "cmd.exe") is None
+
+
+# ---------- NemesIIS IIS worker children + webshell writes (KQL, Defender) ----------
+def test_nemesiis_kql_lists():
+    kql = _read("kql/initial-access/nemesiis-iis-w3wp-webshell.kql")
+    assert kql, "NemesIIS KQL hunt missing"
+    children = re.search(r"let SuspiciousChildren = dynamic\(\[(.*?)\]\)", kql, re.S).group(1).lower()
+    assert '"msbuild.exe"' in children and '"cmd.exe"' in children and '"whoami.exe"' in children
+    assert '"vbc.exe"' not in children and '"csc.exe"' not in children  # compilation alone is normal
+    page_rx = re.search(r'FileName matches regex @"([^"]+)"\s*\n', kql).group(1)
+    assert re.search(page_rx, "shell.aspx") and re.search(page_rx, "x.ASHX") and not re.search(page_rx, "App_Web_1.dll")
+    keyed_rx = re.search(r'iff\(FileName matches regex @"([^"]+)"', kql).group(1)
+    assert re.search(keyed_rx, "_vti_a1b2c3.aspx") and not re.search(keyed_rx, "default.aspx")
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

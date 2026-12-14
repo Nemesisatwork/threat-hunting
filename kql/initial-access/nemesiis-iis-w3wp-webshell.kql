@@ -1,0 +1,44 @@
+// Threat Hunt: NemesIIS (CVE-2026-142748) Exploitation Footprint on IIS Servers
+// MITRE ATT&CK: T1190 (Exploit Public-Facing Application), T1505.003 (Web Shell)
+// Two signals from the IIS worker process (w3wp.exe): suspicious child processes and script pages it writes.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+// Normal ASP.NET compilation (vbc.exe, csc.exe, cvtres.exe) is intentionally NOT listed.
+let SuspiciousChildren = dynamic([
+    "msbuild.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+    "whoami.exe", "hostname.exe", "ipconfig.exe", "tasklist.exe", "netstat.exe",
+    "net.exe", "net1.exe", "route.exe", "certutil.exe", "reg.exe", "findstr.exe",
+    "schtasks.exe", "rundll32.exe", "mshta.exe", "bitsadmin.exe"
+]);
+let WebRoots = dynamic(["inetpub", "aspnet_client", "system_web", "App_Start"]);
+let ExcludedDevices = dynamic([]);      // Device names allowed to have w3wp children (e.g. build/test web servers)
+
+// --- 2. SIGNAL A: SUSPICIOUS CHILDREN OF THE IIS WORKER ---
+let Children = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where InitiatingProcessFileName =~ "w3wp.exe" and FileName in~ (SuspiciousChildren)
+| extend Signal = iff(FileName =~ "msbuild.exe", "w3wp -> MSBuild (no legitimate use)", "w3wp -> shell/recon"),
+         Detail = ProcessCommandLine;
+
+// --- 3. SIGNAL B: SCRIPT PAGES WRITTEN BY THE IIS WORKER (possible web shells) ---
+let Pages = DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where InitiatingProcessFileName =~ "w3wp.exe" and ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where FileName matches regex @"(?i)\.(aspx|ashx|asmx|asp)$"
+| where FolderPath has_any (WebRoots)
+| extend Signal = iff(FileName matches regex @"(?i)^_vti_[0-9a-f]{6}\.aspx$", "Keyed web shell name (_vti_<hex>.aspx)", "w3wp wrote a script page"),
+         Detail = strcat(FolderPath);
+
+// --- 4. TRIAGE OUTPUT ---
+union Children, Pages
+| where not(DeviceName in~ (ExcludedDevices))
+| summarize
+    FirstSeen = min(Timestamp),
+    LastSeen = max(Timestamp),
+    Signals = make_set(Signal, 10),
+    Details = make_set(Detail, 20),
+    Events = count()
+    by DeviceName, AppPool = InitiatingProcessAccountName
+| extend SignalCount = array_length(Signals)
+| sort by SignalCount desc, LastSeen desc
