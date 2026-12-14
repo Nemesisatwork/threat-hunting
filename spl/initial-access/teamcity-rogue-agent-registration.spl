@@ -1,0 +1,30 @@
+``` --- 1. TUNABLE SCOPE (TeamCity server log OR reverse-proxy / web logs in front of TeamCity; set the time range with the time picker) --- ```
+(index=teamcity source="*teamcity-server.log*" "different authorization token") OR ((index=web OR index=proxy) "app" "agents")
+
+``` --- 2. FIELD NORMALIZATION (CIM Web, IIS or Apache/nginx names; the server log has no client field, so the first IPv4 in the line is used) --- ```
+| rex field=_raw "(?<log_ip>\b\d{1,3}(?:\.\d{1,3}){3}\b)"
+| eval full=coalesce(uri_path, cs_uri_stem, uri, url, ""), client=coalesce(src_ip, src, c_ip, clientip, log_ip), method=coalesce(http_method, cs_method, method), status=coalesce(status, sc_status)
+
+``` --- 3. SIGNALS (log wording is NOT verified: substring match only; agent protocol path /app/agents and its subpaths, not the REST API /app/rest/agents) --- ```
+| eval sig_token=if(match(_raw, "(?i)different authorization token"), 1, 0)
+| eval sig_agents=if(match(full, "(?i)^(https?://[^/]+)?/+app/+agents(/|\?|;|$)"), 1, 0)
+
+``` --- 4. KNOWN AGENTS (Customize: known_agent_ips in in(); add one cidrmatch() per agent subnet or K8s pod range) --- ```
+| eval known_agent=if(in(client, "10.0.0.11", "10.0.0.12") OR cidrmatch("10.20.30.0/24", client), 1, 0)
+
+``` --- 5. DETECTION & TRIAGE OUTPUT (the number in front of the finding is its priority) --- ```
+| eval finding=case(
+    sig_token=1, "1 Agent registration with a different authorization token (possible impersonation)",
+    sig_agents=1 AND known_agent=0, "2 Agent protocol request from an IP not in known_agent_ips")
+| where isnotnull(finding)
+| fillnull value="-" client method status
+| stats
+    count AS events,
+    min(_time) AS first_seen,
+    max(_time) AS last_seen,
+    values(method) AS methods,
+    values(status) AS statuses,
+    values(full) AS sample_paths
+    BY host, client, finding
+| convert ctime(first_seen) ctime(last_seen)
+| sort finding, - events

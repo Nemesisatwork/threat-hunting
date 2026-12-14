@@ -1,0 +1,34 @@
+// Threat Hunt: Drupal Fail2Install (CVE-2026-132165 / CVE-2026-136716) - web server writing PHP files
+// MITRE ATT&CK: T1505.003 (Web Shell), T1190 (Exploit Public-Facing Application)
+// After the installer is re-run, the attacker rewrites settings.php and drops PHP into the docroot as the web server user.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 30d;
+let WebProcRx = @"(?i)^(httpd|apache2|nginx|w3wp|php(-cgi|-fpm[\d.]*|\d[\d.]*)?)(\.exe)?$";   // web server and PHP runtimes
+let PhpFileRx = @"(?i)\.(php\d?|pht(ml)?|phar)$";
+let TwigCacheRx = @"(?i)[\\/]files[\\/]php[\\/]twig[\\/][^\\/]+[\\/][^\\/]+\.php$";                                    // Drupal's compiled Twig templates
+let SettingsRx = @"(?i)[\\/]sites[\\/][^\\/]+[\\/]settings(\.local)?\.php$";
+let PublicFilesRx = @"(?i)[\\/]sites[\\/][^\\/]+[\\/]files[\\/]";
+
+// --- 2. PHP FILES WRITTEN BY THE WEB SERVER (composer runs and the Twig cache excluded) ---
+DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed") and FileName matches regex PhpFileRx
+| where InitiatingProcessFileName matches regex WebProcRx
+| where not(InitiatingProcessCommandLine has "composer") and not(FolderPath matches regex TwigCacheRx)
+
+// --- 3. LABELS ---
+| extend Signal = case(
+    FolderPath matches regex SettingsRx, "1 High: settings.php changed by the web server (installer re-entry?)",
+    FolderPath matches regex PublicFilesRx, "2 Web shell: PHP file in public files",
+    "3 Review: PHP file written in the docroot")
+
+// --- 4. TRIAGE OUTPUT ---
+| summarize
+    FirstSeen = min(Timestamp),
+    LastSeen = max(Timestamp),
+    Files = make_set(FolderPath, 20),
+    Writers = make_set(InitiatingProcessCommandLine, 5),
+    Events = count()
+    by DeviceName, Signal, WebUser = InitiatingProcessAccountName
+| sort by Signal asc, LastSeen desc
