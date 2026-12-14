@@ -10,19 +10,19 @@
 | eval sig_dberr=if(match(_raw, "FATAL:\s+sorry, too many clients already|SQLSTATE\[HY000\] \[1040\] Too many connections|SQLSTATE\[HY000\] \[2002\] Cannot assign requested address|EMFILE: Too many open files"), 1, 0)
 | where sig_installer=1 OR sig_dberr=1 OR status=500
 
-``` --- 4. 500 BURST NEAR INSTALLER HITS (same target and client, 15-minute window; only the rows kept above are scanned) --- ```
+``` --- 4. 500 BURST NEAR INSTALLER HITS (same target and client, 15-minute window; only the rows kept above are scanned; nulls are filled first because eventstats skips rows with a null BY field) --- ```
+| fillnull value="-" client target
 | bin _time AS win span=15m
 | eventstats count(eval(status=500)) AS err500 BY target, client, win
 | where sig_installer=1 OR sig_dberr=1
 
-``` --- 5. DETECTION & TRIAGE OUTPUT (error-log rows have no client, so fill it before stats) --- ```
+``` --- 5. DETECTION & TRIAGE OUTPUT (the number in front of the finding is its priority) --- ```
 | eval finding=case(
     sig_dberr=1, "5 DB connection / file handle exhaustion error",
     err500>=10, "1 Installer hit during a 500 burst (likely exploitation)",
     method="POST" AND (status=302 OR status=303), "2 POST to installer redirected (install step accepted)",
     status=200, "3 Installer answered 200",
     true(), "4 Installer request (blocked or absent)")
-| fillnull value="-" client target
 | stats
     count AS requests,
     min(_time) AS first_seen,

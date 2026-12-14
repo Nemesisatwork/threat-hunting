@@ -36,6 +36,7 @@ query_file: drupal-webserver-php-drop.kql
 4. **Triage Output:** One row per device, label and web server account, with file paths, writer command lines, counts and first/last seen.
 
 ### How to Adapt This Query
+- **`ExcludedDevices`:** Add dev or staging servers where the web server legitimately writes PHP (for example sites that install modules through the admin UI).
 - **`Lookback`:** Keep it back to at least 18 Nov 2026.
 - **`WebProcRx`:** Add your PHP runtime if it has another name (for example `frankenphp` or `lsphp`).
 - **Other PHP apps:** Label 3 will also show compiled caches of other PHP apps on the same server (Laravel `storage/framework/views`, Symfony `var/cache`). Add `| where not(FolderPath has "...")` lines for them.
