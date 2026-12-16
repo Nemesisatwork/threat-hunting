@@ -1,0 +1,41 @@
+// Threat Hunt: Inhibit System Recovery - Shadow Copy, Boot Recovery and Backup Catalog Destruction
+// MITRE ATT&CK: T1490 (Inhibit System Recovery)
+// Windows. Listing/creating shadow copies, bcdedit /enum, wbadmin start backup/get versions and large or UNBOUNDED shadow storage do not match.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+let BurstWindow = 1h;                   // 2+ distinct labels on one device inside one window -> critical
+let RecoveryProcs = dynamic(["vssadmin.exe", "wmic.exe", "bcdedit.exe", "wbadmin.exe", "diskshadow.exe", "powershell.exe", "pwsh.exe", "cmd.exe"]);
+// Backup products that manage their own snapshots. Example names: verify against your own telemetry before relying on them.
+let ExcludedParents = dynamic(["veeamagent.exe", "veeam.backup.service.exe", "cvd.exe"]);
+
+// --- 2. BASE ---
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where FileName in~ (RecoveryProcs)
+| where not(InitiatingProcessFileName in~ (ExcludedParents))
+
+// --- 3. BEHAVIOR LABELS (first match wins; unlabelled events are dropped) ---
+| extend Signal = case(
+    ProcessCommandLine matches regex @"(?i)\bdelete\s+shadow(s|storage)\b|wmic(\.exe)?\x22?\s.*shadowcopy\b.*\bdelete\b|win32_shadowcopy.*(\.delete\(|(foreach-object|%)\s+(-membername\s+)?delete\b|remove-(ciminstance|wmiobject)|\brcim\b|\brwmi\b)|remove-(ciminstance|wmiobject)\b.*win32_shadowcopy", "Shadow Copy Deletion",
+    ProcessCommandLine matches regex @"(?i)resize\s+shadowstorage\s.*/maxsize=(\d{1,9}(\.\d+)?b?|\d{1,6}(\.\d+)?kb|\d{1,3}(\.\d+)?mb)([\s\x22']|$)", "Shadow Storage Shrunk (bytes/KB/MB)",
+    ProcessCommandLine matches regex @"(?i)bcdedit\b.*[/-]set\s.*(recoveryenabled\s+[\x22']?(no|off|false|0)\b|bootstatuspolicy\s+[\x22']?ignore(all|boot)failures)", "Boot Recovery Disabled",
+    ProcessCommandLine matches regex @"(?i)wbadmin(\.exe)?\x22?\s.*delete\s+(catalog|systemstatebackup|backup)\b|remove-wb(catalog|backupset)", "Backup Deletion (wbadmin)",
+    "")
+| where isnotempty(Signal)
+// keepVersions:N / -KeepVersions N (N >= 1) and -deleteOldest are retention jobs that prune only older backups; keepVersions:0 and delete catalog still match
+| where not(Signal == "Backup Deletion (wbadmin)" and ProcessCommandLine matches regex @"(?i)-keepversions(:|\s+)[1-9]|-deleteoldest\b")
+
+// --- 4. TRIAGE OUTPUT (severity rises when several recovery features are destroyed together) ---
+| summarize
+    FirstSeen = min(Timestamp),
+    LastSeen = max(Timestamp),
+    Signals = make_set(Signal, 10),
+    Commands = make_set(ProcessCommandLine, 20),
+    Parents = make_set(InitiatingProcessFileName, 10),
+    Accounts = make_set(AccountName, 10),
+    Events = count()
+    by DeviceName, Window = bin(Timestamp, BurstWindow)
+| extend SignalCount = array_length(Signals)
+| extend Severity = iff(SignalCount >= 2, "critical", "high")
+| sort by SignalCount desc, LastSeen desc

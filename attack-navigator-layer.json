@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 19 threat hunts (KQL: 6, SPL: 7, CQL: 6) across 19 techniques.",
+  "description": "Automated ATT&CK coverage map for 23 threat hunts (KQL: 7, SPL: 9, CQL: 7) across 25 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -44,6 +44,24 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0001"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1003.006",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0008 (SPL): DCSync - Directory Replication Rights Used by a Non-DC Account (Event 4662)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0008"
         }
       ],
       "showSubtechniques": true
@@ -175,6 +193,42 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1069.002",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0009 (SPL): Active Directory Discovery Burst - Trusts, Privileged Groups, Domain Accounts and AD Recon Tools",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1087.002",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0009 (SPL): Active Directory Discovery Burst - Trusts, Privileged Groups, Domain Accounts and AD Recon Tools",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1105",
       "score": 5,
       "color": "#08519c",
@@ -283,6 +337,42 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1482",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0009 (SPL): Active Directory Discovery Burst - Trusts, Privileged Groups, Domain Accounts and AD Recon Tools",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0009"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1490",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0007 (KQL): Inhibit System Recovery - Shadow Copy, Boot Recovery and Backup Catalog Destruction",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0007"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
       "techniqueID": "T1505.003",
       "score": 2,
       "color": "#4292c6",
@@ -350,6 +440,24 @@
         {
           "name": "Hunts",
           "value": "TH-SPL-0001"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1562.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0007 (CQL): Microsoft Defender Tampering - Protection Disabled, Exclusions, Service Stop or Policy Registry",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0007"
         }
       ],
       "showSubtechniques": true
