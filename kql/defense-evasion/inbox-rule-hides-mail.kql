@@ -1,0 +1,60 @@
+// Threat Hunt: Inbox Rule That Hides Mail - No Conditions and a Throwaway Name
+// MITRE ATT&CK: T1564.008 (Hide Artifacts: Email Hiding Rules)
+// Platform: Microsoft Sentinel (OfficeActivity, Exchange workload)
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+let AllowedUsers = dynamic([]);  // UserId values that create rules in bulk, e.g. mailbox migration service accounts
+let ShortName = 3;               // a rule name this short (or made only of punctuation) counts as a throwaway name
+let RuleOps = dynamic(["New-InboxRule", "Set-InboxRule", "UpdateInboxRules"]);
+let DeleteParams = dynamic(["DeleteMessage", "PermanentDelete", "SoftDeleteMessage"]);
+// Folders people rarely open, matched on the last part of the path. Add your own languages (e.g. Archiv, RSS-Feeds).
+let RareFolderRx = @"(?i)(^|[\\/:])(archive|rss feeds|rss subscriptions|conversation history|junk( e-?mail)?|deleted items)$";
+// Parameters that limit which mail a rule applies to. Exceptions (ExceptIf...) and actions are not conditions.
+let ConditionRx = @"(?i)^(from|sent|subject|body|header|recipient|received|has|with|myname|messagetype|flaggedforaction|anycategory|assignedcategories|bulkcategory|rulecondition)";
+let HideWordRx = @"(?i)invoice|payment|payroll|password|phish|fraud|hacked|\b(wire|bank|mfa)\b";
+let PunctuationRx = @"^[^\p{L}\p{N}]+$";
+let MoveActionRx = @"(?i)(^|[^a-z])move";
+let FalseActionRx = @"(?i)\w+\W{1,4}false";
+
+// --- 2. BASE TELEMETRY & NAME/VALUE PARSING ---
+OfficeActivity
+| where TimeGenerated >= ago(Lookback)
+| where OfficeWorkload =~ "Exchange"
+| where Operation in~ (RuleOps)
+| where not(UserId in~ (AllowedUsers))
+// Cmdlets log Parameters (a JSON string); Outlook and Outlook on the web log OperationProperties
+| mv-apply P = todynamic(iff(Operation =~ "UpdateInboxRules", tostring(OperationProperties), Parameters)) on (
+    extend PName = tostring(P.Name), PValue = trim(@"[\s\[\]{}]+", tostring(P.Value))
+    | summarize Props = make_bag(bag_pack(PName, PValue)),
+        // empty, False and one-character values ("@", ".") do not narrow the rule
+        Conditions = make_set_if(strcat(PName, "=", PValue), PName matches regex ConditionRx and strlen(PValue) > 1 and PValue !in~ ("False", "null")),
+        Deletes = countif((PName in~ (DeleteParams) and PValue =~ "True") or (PName =~ "RuleActions" and replace_regex(PValue, FalseActionRx, "") matches regex "(?i)delete")) > 0
+)
+| where tostring(Props.RuleOperation) !~ "RemoveMailboxRule"  // cleaning up a bad rule is not a finding
+
+// --- 3. BEHAVIOR INDICATORS ---
+| extend RuleName = coalesce(tostring(Props.Name), tostring(Props.RuleName), tostring(split(tostring(Props.Identity), "\\")[-1])),
+    Folder = tostring(Props.MoveToFolder)
+| extend JunkName = strlen(RuleName) between (1 .. ShortName) or RuleName matches regex PunctuationRx
+        or (isempty(RuleName) and (bag_has_key(Props, "Name") or bag_has_key(Props, "RuleName"))),
+    CatchAll = array_length(Conditions) == 0,
+    Hides = Deletes or Folder matches regex RareFolderRx,
+    Moves = isnotempty(Folder) or tostring(Props.RuleActions) matches regex MoveActionRx,
+    // Set-InboxRule may log only what changed, so missing conditions prove nothing there
+    Confirmed = Operation =~ "New-InboxRule" or (Operation =~ "UpdateInboxRules" and isnotempty(RuleName))
+| extend Signal = case(
+    JunkName and CatchAll and Hides and Confirmed, "Catch-All Rule with Junk Name Hides Mail",
+    JunkName and CatchAll and Hides, "Junk-Named Rule Hides Mail, Conditions or Name Not Confirmed",
+    JunkName and CatchAll and Moves, "Junk-Named Rule Moves Mail to Another Folder, No Conditions Logged",
+    JunkName and Hides and tostring(Conditions) matches regex HideWordRx, "Junk-Named Rule Hides Money or Security Mail",
+    RuleName matches regex PunctuationRx and Hides, "Punctuation-Named Rule Hides Selected Mail",
+    CatchAll and Hides and Operation =~ "New-InboxRule", "Catch-All Rule with Ordinary Name Hides Mail",
+    "")
+| where isnotempty(Signal)
+| extend Severity = iff(JunkName and CatchAll and Hides and Confirmed, "high", "medium")
+
+// --- 4. TRIAGE OUTPUT ---
+| project Severity, Signal, TimeGenerated, UserId, ClientIP = coalesce(ClientIP, Client_IPAddress), Operation, ResultStatus, RuleName, Deletes, Folder,
+    StopProcessing = tostring(Props.StopProcessingRules), Conditions, Props, OfficeObjectId
+| sort by Severity asc, TimeGenerated desc

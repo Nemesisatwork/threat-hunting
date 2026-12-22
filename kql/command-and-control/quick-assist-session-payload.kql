@@ -1,0 +1,71 @@
+// Threat Hunt: Quick Assist Session Followed by a Payload
+// MITRE ATT&CK: T1219 (Remote Access Tools), T1566.004 (Spearphishing Voice), T1218.007 (Msiexec), T1547.001 (Registry Run Keys)
+// Windows. Links by device and time only: the payload is rarely a child of QuickAssist.exe.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+let SessionWindow = 60m;                // how long after a QuickAssist.exe start a payload still counts
+let ExcludedDevices = dynamic([]);      // help desk or packaging devices, by DeviceName
+let RuntimeNames = dynamic(["bun.exe", "python.exe", "pythonw.exe", "java.exe", "javaw.exe", "node.exe"]);
+let ContextTools = dynamic(["ipconfig.exe", "tasklist.exe", "klist.exe", "whoami.exe"]);  // shown, never scored
+let UserPathRx = @"(?i)(^|:|volume\d+|\\windows)\\(users|programdata|perflogs|temp)\\|%(localappdata|appdata|userprofile|temp|tmp|programdata|public)%|\$env:(localappdata|appdata|userprofile|temp|tmp|programdata|public)\b";
+let MsiRx = @"(?i)(:|\\windows)\\(users|programdata|perflogs|temp)\\[^\x22/]*\.msi([\s\x22']|$)";
+let NltestRx = @"(?i)\bnltest(\.exe)?\x22?\s.*[/-](dclist|domain_trusts)";
+let TaskRx = @"(?i)\bschtasks(\.exe)?\x22?\s.*[/-]create\b";
+let RuntimeFileRx = @"(?i)^(bunx?|pythonw?[\d.]*t?|javaw?|node)\.exe$";      // normal names; anything else with a runtime's OriginalFileName is a renamed copy
+let KbFolderRx = @"(?i)\\AppData\\Roaming\\KB[0-9]+\\";
+let RunKeyRx = @"(?i)\\currentversion\\run(once)?$";
+let ScriptRx = @"(?i)\.(cmd|bat|vbs|vbe|js|jse|wsf|hta|ps1)\b|\b(powershell|pwsh|mshta)(\.exe\b|\x22?\s+\S*[-:/(])";  // script file, a script host .exe, or its short name with arguments
+// OneDrive's own autostart and its RunOnce cleanup
+let KnownRunRx = @"(?i)^\x22?[a-z]:\\users\\[^\\]+\\appdata\\local\\microsoft\\onedrive\\onedrive\.exe\x22?(\s+/background)?$|^[a-z]:\\windows\\system32\\cmd\.exe /q /c (del|rmdir)( /[sq])+ \x22[a-z]:\\users\\[^\\]+\\appdata\\local\\microsoft\\onedrive\\[^\x22&|]*\x22$";
+
+// --- 2. QUICK ASSIST SESSIONS (one session starts several processes; starts closer than SessionWindow are one session) ---
+let Sessions = materialize(DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where FileName =~ "QuickAssist.exe" and not(DeviceName in~ (ExcludedDevices))
+| project DeviceId, QaTime = Timestamp, QaAccount = AccountName
+| sort by DeviceId asc, QaTime asc
+| extend SessionStart = row_window_session(QaTime, 1d, SessionWindow, DeviceId != prev(DeviceId)));
+
+// --- 3. PAYLOAD SIGNALS ON THOSE DEVICES ---
+let ProcessSignals = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where DeviceId in ((Sessions | distinct DeviceId))
+| extend IsRuntime = FolderPath matches regex UserPathRx and (FileName matches regex RuntimeFileRx or ProcessVersionInfoOriginalFileName in~ (RuntimeNames)),
+    Staged = not(FileName matches regex RuntimeFileRx) or FolderPath matches regex KbFolderRx
+| extend Kind = case(
+    FileName =~ "msiexec.exe" and ProcessCommandLine matches regex MsiRx, "MSI from User-Writable Path",
+    ProcessCommandLine matches regex NltestRx, "Domain Discovery (nltest)",
+    ProcessCommandLine matches regex TaskRx and ProcessCommandLine has "onlogon" and ProcessCommandLine matches regex UserPathRx, "Logon Task to User-Writable Path",
+    IsRuntime, "Script Runtime from User-Writable Path",
+    FileName in~ (ContextTools), "Context",
+    "")
+| where isnotempty(Kind)
+// A runtime under its normal name is what developers run every day: it never makes a row alone
+| extend Alone = Kind != "Context" and (Kind != "Script Runtime from User-Writable Path" or Staged)
+| project Timestamp, DeviceId, DeviceName, Kind, Alone, Detail = strcat(Timestamp, " | ", FolderPath, " | ", ProcessCommandLine);
+let RunKeySignals = DeviceRegistryEvents
+| where Timestamp > ago(Lookback)
+| where DeviceId in ((Sessions | distinct DeviceId))
+| where ActionType == "RegistryValueSet" and RegistryKey matches regex RunKeyRx
+| where (RegistryValueData matches regex UserPathRx or RegistryValueData matches regex ScriptRx) and not(RegistryValueData matches regex KnownRunRx)
+| project Timestamp, DeviceId, DeviceName, Kind = "Run Key to User-Writable Path or Script", Alone = true, Detail = strcat(Timestamp, " | ", RegistryValueName, " = ", RegistryValueData);
+
+// --- 4. CORRELATION AND TRIAGE OUTPUT (one row per device and session; severity rises with distinct signals) ---
+union ProcessSignals, RunKeySignals
+| join kind=inner Sessions on DeviceId
+| where Timestamp between (QaTime .. (QaTime + SessionWindow))
+| summarize
+    FirstSignal = min(Timestamp),
+    LastSignal = max(Timestamp),
+    Signals = make_set_if(Kind, Kind != "Context"),
+    Evidence = array_sort_asc(make_set_if(Detail, Alone, 100)),
+    Context = array_sort_asc(make_set_if(Detail, not(Alone), 50)),
+    Accounts = make_set(QaAccount, 5),
+    AloneCount = countif(Alone)
+    by DeviceId, DeviceName, SessionStart
+| where AloneCount > 0
+| extend SignalCount = array_length(Signals)
+| extend Severity = case(SignalCount >= 3, "critical", SignalCount == 2, "high", "medium")
+| project SessionStart, DeviceName, Severity, SignalCount, Signals, FirstSignal, LastSignal, Evidence, Context, Accounts, DeviceId
+| sort by SignalCount desc, SessionStart desc
