@@ -1,0 +1,41 @@
+``` --- 1. TUNABLE SCOPE (web, proxy, WAF, reverse-proxy or MiCollab Border Gateway logs in front of MiCollab; set the time range with the time picker, back to at least 2026-11-01) --- ```
+(index=web OR index=proxy) (awcuser OR pictures OR slides OR vcs_conf_schedule OR trycloudflare OR sslip OR ipify OR ifconfig OR icanhazip)
+
+``` --- 2. FIELD NORMALIZATION (CIM Web names, IIS add-on names, or Apache-style names; the URL is decoded once so %7C and | match alike; a leading ? on the query and the Host case, :port and trailing dot are dropped) --- ```
+| eval full=urldecode(replace(coalesce(uri_path, cs_uri_stem, uri, url, ""), "\?.*$", "") . "?" . ltrim(coalesce(uri_query, cs_uri_query, replace(coalesce(url, uri, ""), "^[^?]*\??", "")), "?"))
+| eval client=coalesce(src_ip, src, c_ip, clientip), method=coalesce(http_method, cs_method, method), status=coalesce(status, sc_status), ua=coalesce(http_user_agent, cs_User_Agent, useragent, ""), target=lower(replace(coalesce(url_domain, http_host, dest, site, host), "(:\d+)?\.?$", "")), egress_to=target . " " . coalesce(url, "")
+
+``` --- 3. MICOLLAB SIGNALS (images and documents under /pictures/ or /slides/ are not matched; set the MiCollab target, dest and host lists in the where line and the client list in sig_egress to your MiCollab/MBG names and IPs, the defaults are placeholders) --- ```
+| eval sig_cgi_post=if(method="POST" AND match(full, "(?i)/awcuser/cgi-bin/"), 1, 0)
+| eval sig_shell_file=if(match(full, "(?i)^[^?]*/(pictures|slides)(;[^/?]*)?/[^?]*\.(aspx?|jspx?|php\d?|pht(ml)?|phar|sh|cgi|pl|py|out|log)([;/][^?]*)?(\?|$)"), 1, 0)
+| eval sig_shell_param=if(match(full, "(?i)^[^?]*/(pictures|slides)(;[^/?]*)?/[^?]*\?(.*&)?(c|cmd)="), 1, 0)
+| eval sig_vcs_inject=if(match(full, "(?is)vcs_conf_schedule.*(;(?!jsessionid)|\||\x60|\$\(|&&(?![\w.-]+=)|>|\n|\.\.[/\\\\])"), 1, 0)
+| eval sig_egress=if(in(client, "192.0.2.10") AND match(egress_to, "(?i)(^|[./ ])(trycloudflare\.com|sslip\.io|api\.ipify\.org|ifconfig\.me|icanhazip\.com)(:\d+)?($|[/ ])"), 1, 0)
+| where ((sig_cgi_post=1 OR sig_shell_file=1 OR sig_shell_param=1 OR sig_vcs_inject=1) AND (in(target, "micollab.example.com", "192.0.2.10") OR in(dest, "192.0.2.10") OR in(host, "micollab.example.com"))) OR sig_egress=1
+
+``` --- 4. AWV CGI POST THEN WEB SHELL (same client, 1-hour window; nulls are filled after eventstats so rows with no client are never correlated as one "-" client) --- ```
+| bin _time AS win span=1h
+| eventstats max(sig_cgi_post) AS cgi_post, max(sig_shell_file) AS shell_hit BY client, win
+| fillnull value="-" client target
+
+``` --- 5. DETECTION & TRIAGE OUTPUT (the number in front of the finding is its priority; a CGI POST alone is context, not a finding; ioc is an extra label from dated Nov 2026 indicators) --- ```
+| eval finding=case(
+    cgi_post=1 AND shell_hit=1, "1 AWV CGI POST then script request under /pictures or /slides (same client, 1h)",
+    sig_shell_param=1, "2 Command parameter on /pictures or /slides file (web shell use)",
+    sig_vcs_inject=1, "2 vcs_conf_schedule request with shell metacharacters or traversal (command injection)",
+    sig_shell_file=1, "3 Script file requested under /pictures or /slides",
+    sig_egress=1, "4 MiCollab host reaching tunnel or IP-echo service")
+| where isnotnull(finding)
+| eval ioc=if(in(client, "204.76.203.204", "204.76.203.216") OR match(ua, "^curl/8\.14\.1$"), "MiCollab actor IP or UA (Nov 2026)", null())
+| stats
+    count AS requests,
+    min(_time) AS first_seen,
+    max(_time) AS last_seen,
+    values(method) AS methods,
+    values(status) AS statuses,
+    values(ua) AS user_agents,
+    values(ioc) AS ioc,
+    values(full) AS sample_requests
+    BY target, client, finding
+| convert ctime(first_seen) ctime(last_seen)
+| sort finding, - requests

