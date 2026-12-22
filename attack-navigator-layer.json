@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 31 threat hunts (KQL: 10, SPL: 12, CQL: 9) across 35 techniques.",
+  "description": "Automated ATT&CK coverage map for 36 threat hunts (KQL: 13, SPL: 13, CQL: 10) across 45 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -193,6 +193,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1068",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0011 (KQL): EDR Killer - Vulnerable Driver Loaded or Security Filter Driver Removed",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0011"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
       "techniqueID": "T1069.002",
       "score": 1,
       "color": "#9ecae1",
@@ -265,6 +283,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1098.007",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0013 (SPL): VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0013"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1105",
       "score": 5,
       "color": "#08519c",
@@ -296,6 +332,24 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0004"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1136.002",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0013 (SPL): VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0013"
         }
       ],
       "showSubtechniques": true
@@ -338,9 +392,9 @@
     },
     {
       "techniqueID": "T1190",
-      "score": 9,
+      "score": 10,
       "color": "#08519c",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS, IIS2Bleed & IIS Forms-Auth Bypass Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)\nTH-SPL-0013 (SPL): VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)",
       "enabled": true,
       "metadata": [
         {
@@ -349,10 +403,28 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007, TH-SPL-0011, TH-SPL-0012"
+          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007, TH-SPL-0011, TH-SPL-0012, TH-SPL-0013"
         }
       ],
       "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1204.002",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0010 (CQL): Rogue ScreenConnect Client - User-Run Installer or Hands-On Activity on an Unknown Relay",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0010"
+        }
+      ],
+      "showSubtechniques": true
     },
     {
       "techniqueID": "T1204.004",
@@ -368,6 +440,24 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0003"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1218.007",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0013"
         }
       ],
       "showSubtechniques": true
@@ -389,6 +479,24 @@
         }
       ],
       "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1219",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0010 (CQL): Rogue ScreenConnect Client - User-Run Installer or Hands-On Activity on an Unknown Relay\nTH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL, KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0010, TH-KQL-0013"
+        }
+      ],
+      "showSubtechniques": false
     },
     {
       "techniqueID": "T1482",
@@ -461,6 +569,42 @@
         }
       ],
       "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1543.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0011 (KQL): EDR Killer - Vulnerable Driver Loaded or Security Filter Driver Removed",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0011"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1547.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0013"
+        }
+      ],
+      "showSubtechniques": true
     },
     {
       "techniqueID": "T1550.001",
@@ -590,18 +734,54 @@
     },
     {
       "techniqueID": "T1562.001",
-      "score": 1,
-      "color": "#9ecae1",
-      "comment": "TH-CQL-0007 (CQL): Microsoft Defender Tampering - Protection Disabled, Exclusions, Service Stop or Policy Registry",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0007 (CQL): Microsoft Defender Tampering - Protection Disabled, Exclusions, Service Stop or Policy Registry\nTH-KQL-0011 (KQL): EDR Killer - Vulnerable Driver Loaded or Security Filter Driver Removed",
       "enabled": true,
       "metadata": [
         {
           "name": "Platforms",
-          "value": "CQL"
+          "value": "CQL, KQL"
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0007"
+          "value": "TH-CQL-0007, TH-KQL-0011"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1564.008",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0012 (KQL): Inbox Rule That Hides Mail - No Conditions and a Throwaway Name",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0012"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1566.004",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0013"
         }
       ],
       "showSubtechniques": true

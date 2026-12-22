@@ -51,7 +51,7 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-KQL-0003` | KQL | Persistence | `T1053.005` | [Suspicious Scheduled Task Creation from User-Writable Paths](kql/persistence/suspicious-scheduled-task-user-path.md) |
 | `TH-SPL-0003` | SPL | Lateral Movement | `T1047`, `T1021.006`, `T1569.002` | [Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins](spl/lateral-movement/remote-exec-wmi-winrm-psexec.md) |
 | `TH-CQL-0003` | CQL | Command and Control | `T1204.004`, `T1059.001`, `T1105` | [ClickFix-Style User-Initiated Shell & Remote Payload Staging](cql/command-and-control/clickfix-runmru-powershell-c2.md) |
-| `TH-SPL-0004` | SPL | Initial Access | `T1190` | [NemesIIS & IIS2Bleed Exploit Requests in IIS Logs](spl/initial-access/nemesiis-iis-exploit-requests.md) |
+| `TH-SPL-0004` | SPL | Initial Access | `T1190` | [NemesIIS, IIS2Bleed & IIS Forms-Auth Bypass Exploit Requests in IIS Logs](spl/initial-access/nemesiis-iis-exploit-requests.md) |
 | `TH-KQL-0004` | KQL | Initial Access | `T1190`, `T1505.003` | [NemesIIS Exploitation Footprint on IIS Servers](kql/initial-access/nemesiis-iis-w3wp-webshell.md) |
 | `TH-CQL-0004` | CQL | Execution | `T1127.001`, `T1059.003` | [NemesIIS Post-Exploitation from the IIS Worker Process](cql/execution/nemesiis-w3wp-msbuild-postexploit.md) |
 | `TH-SPL-0005` | SPL | Initial Access | `T1190` | [Vite Dev Server Exploit Requests (CVE-2026-140097)](spl/initial-access/vite-dev-server-exploit-requests.md) |
@@ -73,6 +73,11 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-CQL-0009` | CQL | Credential Access | `T1555.003`, `T1555.004`, `T1552.001`, `T1552.004` | [Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys](cql/credential-access/script-host-credential-harvest.md) |
 | `TH-KQL-0010` | KQL | Persistence | `T1176.001`, `T1053.005` | [Chromium Secure Preferences Tampering, Headless CDP Extension Install and OpenCode --auto Runner (ClickFix PDF Viewer)](kql/persistence/browser-secure-preferences-tamper.md) |
 | `TH-SPL-0012` | SPL | Initial Access | `T1190`, `T1505.003` | [Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)](spl/initial-access/veeam-vspc-exploitation.md) |
+| `TH-KQL-0011` | KQL | Defense Evasion | `T1562.001`, `T1068`, `T1543.003` | [EDR Killer - Vulnerable Driver Loaded or Security Filter Driver Removed](kql/defense-evasion/edr-killer-vulnerable-driver.md) |
+| `TH-KQL-0012` | KQL | Defense Evasion | `T1564.008` | [Inbox Rule That Hides Mail - No Conditions and a Throwaway Name](kql/defense-evasion/inbox-rule-hides-mail.md) |
+| `TH-KQL-0013` | KQL | Command and Control | `T1219`, `T1566.004`, `T1218.007`, `T1547.001` | [Quick Assist Session Followed by a Payload](kql/command-and-control/quick-assist-session-payload.md) |
+| `TH-CQL-0010` | CQL | Command and Control | `T1219`, `T1204.002` | [Rogue ScreenConnect Client - User-Run Installer or Hands-On Activity on an Unknown Relay](cql/command-and-control/rogue-screenconnect-client.md) |
+| `TH-SPL-0013` | SPL | Initial Access | `T1190`, `T1136.002`, `T1098.007` | [VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)](spl/initial-access/vcenter-vmdir-auth-bypass.md) |
 
 ---
 

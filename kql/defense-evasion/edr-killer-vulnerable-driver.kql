@@ -1,0 +1,70 @@
+// Threat Hunt: EDR Killer / Bring Your Own Vulnerable Driver
+// MITRE ATT&CK: T1562.001 (Disable or Modify Tools), T1068 (Exploitation for Privilege Escalation), T1543.003 (Windows Service)
+// Windows. A .sys file dropped in a user-writable folder is never a hit alone, and neither is a stopped security service.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+let CorrWindow = 30m;                   // a driver drop counts only when the follow-up comes within this time, on the same device
+let KillerServices = dynamic(["SystemKiller", "DefenderKiller"]);
+let ExcludedServices = dynamic([]);     // kernel services of hardware tools you allow to load from Temp
+// Minifilter names. WdFilter is from reporting, the rest are inferred: add the filters of the products you run ("fltmc filters").
+let SecurityFilters = dynamic(["WdFilter", "MsSecFlt", "SysmonDrv", "CSAgent", "SentinelMonitor", "SAVOnAccess", "SophosED", "hmpalert", "eamonm", "edevmon",
+    "klif", "mfehidk", "mfencfilter", "SRTSP", "symefa", "symevnt", "tmevtmgr", "TRUFOS", "gzflt", "Atc", "CarbonBlackK", "CyvrFsfd", "tedrdrv", "360AvFlt", "360FsFlt", "sysdiag", "FeKern"]);
+// Services and processes. All inferred: add your own products.
+let SecurityNames = dynamic(["WinDefend", "WdNisSvc", "Sense", "MsMpEng", "MsSense", "SecurityHealthService", "Sysmon", "Sysmon64", "CSFalconService", "SentinelAgent", "SentinelServiceHost",
+    "Sophos", "SAVService", "ekrn", "avp", "McShield", "mfemms", "masvc", "SepMasterService", "ccSvcHst", "TMBMServer", "ntrtscan", "tmlisten", "vsserv", "EPSecurityService",
+    "bdservicehost", "CbDefense", "RepMgr", "cyserver", "xagt", "360tray", "ZhuDongFangYu", "HipsDaemon", "QQPCRTP"]);
+let CommandWords = dynamic(["unload", "detach", "instances", "kill", "stop", "config", "delete", "taskkill", "Set-Service", "reg"]);  // cheap filter before the regexes
+let UnloadRx = @"(?i)\b(?:unload|detach)\s+[\x22']?([\w-]+)";
+let InstancesRx = @"(?i)\b(?:delete|remove-item(?:property)?)\s.*\\services\\([\w-]+)\\instances\b";
+let StopRx = @"(?i)\b(sc(\.exe)?\x22?\s+(\\\\\S+\s+)?(stop|delete|config\s.*start=\s*disabled)|net1?(\.exe)?\x22?\s+stop|taskkill(\.exe)?\x22?\s.*[/-]im|stop-(service|process)|set-service\s.*disabled|reg(\.exe)?\x22?\s+add\s.*\\services\\.*/v\s+\x22?start\b.*/d\s+\x22?(0x)?0*4)\b";
+let UserPathRx = @"(?i)(^|:|volume\d+|\\windows|\\systemroot)\\(users|programdata|perflogs|(system)?temp)\\|\\appdata\\";
+// Defender's own drivers: KslD.sys, the MpKsl driver it loads from its definition folder, and platform updates. Anchored at the start, so a look-alike folder elsewhere does not match.
+let DefenderDriverRx = @"(?i)^((\\\?\?\\)?[a-z]:|\\device\\harddiskvolume\d+)\\(windows\\system32\\drivers\\wd\\\w+|programdata\\microsoft\\windows defender\\(definition updates\\[^\\]+\\mpksl\w*|platform\\[^\\]+\\drivers\\\w+))\.sys$|^(\\systemroot\\)?system32\\drivers\\wd\\\w+\.sys$";
+
+// --- 2. DRIVER FILES DROPPED IN USER-WRITABLE FOLDERS (context only) ---
+let Drops = DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where ActionType in ("FileCreated", "FileRenamed") and FileName endswith ".sys"
+| extend Dropped = iff(FolderPath endswith FileName, FolderPath, strcat(FolderPath, "\\", FileName))
+| where Dropped matches regex UserPathRx and not(Dropped matches regex DefenderDriverRx)
+| project DeviceId, DropTime = Timestamp, Dropped;
+
+// --- 3. COMMANDS AGAINST SECURITY PRODUCTS, AND KERNEL SERVICE INSTALLS ---
+let Commands = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where ProcessCommandLine has_any (CommandWords)
+| extend Filter = coalesce(extract(UnloadRx, 1, ProcessCommandLine), extract(InstancesRx, 1, ProcessCommandLine))
+| extend Signal = case(
+    ProcessCommandLine contains "--kill-svc", "EDR-Killer Switch (--kill-svc)",
+    Filter in~ (SecurityFilters), "Security Filter Driver Unloaded or Detached",
+    ProcessCommandLine matches regex StopRx and (ProcessCommandLine has_any (SecurityNames) or ProcessCommandLine has_any (SecurityFilters)), "Security Service Stopped",
+    "")
+| where isnotempty(Signal)
+| project Timestamp, DeviceId, DeviceName, Signal, Evidence = ProcessCommandLine, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine;
+let Drivers = DeviceEvents
+| where Timestamp > ago(Lookback)
+| where ActionType == "ServiceInstalled"
+| extend Fields = parse_json(tostring(AdditionalFields))
+| extend ServiceName = tostring(Fields.ServiceName), Image = iff(FolderPath endswith FileName, FolderPath, strcat(FolderPath, "\\", FileName))
+| where not(ServiceName in~ (ExcludedServices))
+| where ServiceName in~ (KillerServices) or (tostring(Fields.ServiceType) in ("1", "2") and not(Image matches regex DefenderDriverRx))  // 1 = kernel driver, 2 = file system driver
+| extend Signal = case(
+    ServiceName in~ (KillerServices), "Known EDR-Killer Service",
+    Image matches regex UserPathRx, "Kernel Driver from User-Writable Path",
+    "Kernel Driver Installed")
+| project Timestamp, DeviceId, DeviceName, Signal, Evidence = strcat(ServiceName, " -> ", Image), AccountName = InitiatingProcessAccountName, InitiatingProcessFileName, InitiatingProcessCommandLine;
+
+// --- 4. CORRELATION AND TRIAGE OUTPUT (one row per action, with the drivers dropped just before it) ---
+union Commands, Drivers
+| join kind=leftouter Drops on DeviceId
+| summarize DroppedDrivers = make_set_if(Dropped, Timestamp between (DropTime .. (DropTime + CorrWindow)), 10)
+    by Timestamp, DeviceId, DeviceName, Signal, Evidence, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine
+| extend Strong = not(Signal in ("Security Service Stopped", "Kernel Driver Installed"))
+| where Strong or array_length(DroppedDrivers) > 0
+| extend Severity = case(
+    Signal == "Known EDR-Killer Service" or (Strong and array_length(DroppedDrivers) > 0), "critical",
+    Signal == "Kernel Driver Installed", "medium",
+    "high")
+| project Timestamp, DeviceName, Severity, Signal, Evidence, DroppedDrivers, AccountName, InitiatingProcessFileName, InitiatingProcessCommandLine, DeviceId
+| sort by Severity asc, Timestamp desc
