@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 23 threat hunts (KQL: 7, SPL: 9, CQL: 7) across 25 techniques.",
+  "description": "Automated ATT&CK coverage map for 31 threat hunts (KQL: 10, SPL: 12, CQL: 9) across 35 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -122,9 +122,9 @@
     },
     {
       "techniqueID": "T1053.005",
-      "score": 1,
-      "color": "#9ecae1",
-      "comment": "TH-KQL-0003 (KQL): Suspicious Scheduled Task Creation from User-Writable Paths",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-KQL-0003 (KQL): Suspicious Scheduled Task Creation from User-Writable Paths\nTH-KQL-0010 (KQL): Chromium Secure Preferences Tampering, Headless CDP Extension Install and OpenCode --auto Runner (ClickFix PDF Viewer)",
       "enabled": true,
       "metadata": [
         {
@@ -133,7 +133,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0003"
+          "value": "TH-KQL-0003, TH-KQL-0010"
         }
       ],
       "showSubtechniques": true
@@ -211,6 +211,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1074.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0008 (KQL): Archive Staging Before Exfiltration - Password-Protected, Split, Share/Mass-Data or Staging-Path Archives",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0008"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1087.002",
       "score": 1,
       "color": "#9ecae1",
@@ -224,6 +242,24 @@
         {
           "name": "Hunts",
           "value": "TH-SPL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1098.005",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0009 (KQL): Device-Code Phishing Followed by Rogue Entra Device Registration or Scripted Token Use",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0009"
         }
       ],
       "showSubtechniques": true
@@ -283,10 +319,28 @@
       "showSubtechniques": false
     },
     {
+      "techniqueID": "T1176.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0010 (KQL): Chromium Secure Preferences Tampering, Headless CDP Extension Install and OpenCode --auto Runner (ClickFix PDF Viewer)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0010"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1190",
-      "score": 7,
+      "score": 9,
       "color": "#08519c",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS & IIS2Bleed Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)",
       "enabled": true,
       "metadata": [
         {
@@ -295,7 +349,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007"
+          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007, TH-SPL-0011, TH-SPL-0012"
         }
       ],
       "showSubtechniques": false
@@ -374,27 +428,27 @@
     },
     {
       "techniqueID": "T1505.003",
-      "score": 2,
-      "color": "#4292c6",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells",
+      "score": 4,
+      "color": "#08519c",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)",
       "enabled": true,
       "metadata": [
         {
           "name": "Platforms",
-          "value": "KQL"
+          "value": "KQL, SPL"
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-KQL-0006"
+          "value": "TH-KQL-0004, TH-KQL-0006, TH-SPL-0011, TH-SPL-0012"
         }
       ],
       "showSubtechniques": true
     },
     {
       "techniqueID": "T1528",
-      "score": 1,
-      "color": "#9ecae1",
-      "comment": "TH-KQL-0002 (KQL): Suspicious OAuth Application Consent Grants",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-KQL-0002 (KQL): Suspicious OAuth Application Consent Grants\nTH-KQL-0009 (KQL): Device-Code Phishing Followed by Rogue Entra Device Registration or Scripted Token Use",
       "enabled": true,
       "metadata": [
         {
@@ -403,7 +457,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0002"
+          "value": "TH-KQL-0002, TH-KQL-0009"
         }
       ],
       "showSubtechniques": false
@@ -427,6 +481,78 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1552.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0009 (CQL): Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1552.004",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0009 (CQL): Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1555.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0009 (CQL): Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1555.004",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0009 (CQL): Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1558.003",
       "score": 1,
       "color": "#9ecae1",
@@ -445,6 +571,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1560.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0008 (KQL): Archive Staging Before Exfiltration - Password-Protected, Split, Share/Mass-Data or Staging-Path Archives",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0008"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1562.001",
       "score": 1,
       "color": "#9ecae1",
@@ -458,6 +602,42 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0007"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1567.002",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0008 (CQL): Cloud Sync Tool Exfiltration - rclone, MEGAcmd, restic, AzCopy, AWS CLI and gsutil Uploads\nTH-SPL-0010 (SPL): Large Uploads to File-Sharing, Paste or Unsanctioned Web Services (Proxy Logs)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL, SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0008, TH-SPL-0010"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1567.003",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-SPL-0010 (SPL): Large Uploads to File-Sharing, Paste or Unsanctioned Web Services (Proxy Logs)",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "SPL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-SPL-0010"
         }
       ],
       "showSubtechniques": true

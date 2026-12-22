@@ -1,0 +1,45 @@
+``` --- 1. TUNABLE SCOPE (Web proxy / secure web gateway logs, CIM Web field names or W3C-style vendor names; set the time range with the Splunk time picker) --- ```
+index=proxy
+
+``` --- 2. FIELD NORMALIZATION (CIM bytes_out/bytes_in/url_domain/url/dest/src/user/http_method, W3C cs_bytes/sc_bytes/cs_host/c_ip/cs_username/cs_method; host from url drops scheme, userinfo and port, keeps a bracketed IPv6 literal whole, and is skipped for a path-only url; W3C '-' placeholders and empty host fields become null; trailing dot and port stripped, a bare IPv6 literal is left whole) --- ```
+| eval cs_host=if(cs_host="-" OR cs_host="", null(), cs_host), url_domain=if(url_domain="-" OR url_domain="", null(), url_domain)
+| eval bytes_out=coalesce(tonumber(bytes_out), tonumber(cs_bytes)), bytes_in=coalesce(tonumber(bytes_in), tonumber(sc_bytes), 0)
+| eval domain=lower(coalesce(url_domain, cs_host, if(match(url, "^/"), null(), replace(url, "(?i)^(?:[a-z][a-z0-9+.-]*://)?(?:[^/?#@]*@)?(\[[^\]]+\]|[^/:?#]+).*$", "\1")), dest))
+| eval domain=replace(domain, "^([^:]+?|\[[^\]]+\])\.?(?::\d+)?$", "\1")
+| eval user_norm=lower(coalesce(user, cs_username)), user_norm=if(user_norm="-" OR user_norm="", null(), user_norm)
+| eval src_norm=coalesce(src, c_ip, src_ip), method=upper(coalesce(http_method, cs_method))
+
+``` --- 3. SANCTIONED-DOMAIN ALLOWLIST (Matched on domain boundaries: a listed domain and its subdomains only. Use your own tenant names - allowing all of sharepoint.com would hide uploads to an attacker tenant) --- ```
+| where bytes_out > 0 AND NOT match(domain, "(?i)(^|\.)(contoso(-my)?\.sharepoint\.com|teams\.microsoft\.com|zoom\.us|windowsupdate\.com|update\.microsoft\.com)$")
+
+``` --- 4. FILE-SHARING / PASTE / ANONYMOUS TRANSFER LIST (Same boundary rule: evilmega.nz and mega.nz.evil.com do not count as mega.nz. A subdomain is summed under its listed domain, so one upload spread over MEGA or gofile storage nodes adds up. Paste sites get their own lower threshold) --- ```
+| rex field=domain "(?i)(^|\.)(?<fs_domain>mega\.nz|mega\.io|mega\.co\.nz|gofile\.io|transfer\.sh|temp\.sh|file\.io|filebin\.net|sendspace\.com|wetransfer\.com|we\.tl|wetransfer-[a-z0-9-]+\.s3[.-][a-z0-9.-]*amazonaws\.com|dropboxusercontent\.com|content\.dropboxapi\.com|pastebin\.com|paste\.ee|anonfiles\.com|catbox\.moe|0x0\.st|pixeldrain\.com|tmpfiles\.org|bashupload\.com)$"
+| eval fileshare=if(isnotnull(fs_domain), 1, 0), domain=coalesce(fs_domain, domain)
+| eval paste=if(match(domain, "(?i)^(pastebin\.com|paste\.ee)$"), 1, 0)
+
+``` --- 5. HOURLY UPLOAD VOLUME (shortcut: fixed 1h bins split an upload that crosses the hour; use streamstats time_window=1h if that matters) --- ```
+| fillnull value="unknown" user_norm src_norm domain method
+| eval t=_time
+| bin _time span=1h
+| stats
+    sum(bytes_out) AS bytes_out,
+    sum(bytes_in) AS bytes_in,
+    count AS requests,
+    min(t) AS first_seen,
+    max(t) AS last_seen,
+    values(method) AS methods,
+    max(fileshare) AS fileshare,
+    max(paste) AS paste
+    BY _time, user_norm, src_norm, domain
+
+``` --- 6. TUNABLE THRESHOLDS (paste_mb: MB per hour to a paste site; fs_mb: MB per hour to a file-sharing site, both only when at least half as much was sent as received; outlier_mb and out_in_ratio: MB per hour to any other domain, sent at least ratio x received) --- ```
+| eval paste_mb=1, fs_mb=50, outlier_mb=500, out_in_ratio=10
+| eval mb_out=round(bytes_out/1048576, 1), mb_in=round(bytes_in/1048576, 1)
+| eval finding=case(
+    paste=1 AND mb_out>=paste_mb AND bytes_out*2>=bytes_in, "Paste Site Upload",
+    fileshare=1 AND mb_out>=fs_mb AND bytes_out*2>=bytes_in, "File-Sharing Upload",
+    fileshare=0 AND mb_out>=outlier_mb AND bytes_out>=out_in_ratio*bytes_in, "Upload Outlier")
+| where isnotnull(finding)
+| eval first_seen=strftime(first_seen, "%Y-%m-%d %H:%M:%S %Z"), last_seen=strftime(last_seen, "%Y-%m-%d %H:%M:%S %Z")
+| sort - mb_out
+| table _time, finding, user_norm, src_norm, domain, mb_out, mb_in, requests, methods, first_seen, last_seen

@@ -1,0 +1,79 @@
+// Threat Hunt: Archive Staging Before Exfiltration - Password, Split, Share/Mass-Data or Staging-Path Archives
+// MITRE ATT&CK: T1560.001 (Archive via Utility), T1074.001 (Local Data Staging)
+// Windows. Only archive CREATION counts (7z/rar a|u|m, tar -c, makecab, Compress-Archive); extract, list and test never match.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+// Archivers (both lists) also caught when renamed, via ProcessVersionInfoOriginalFileName. 7zG.exe/7zFM.exe (GUI) are left out on purpose.
+let SevenRarNames = dynamic(["7z.exe", "7za.exe", "7zr.exe", "rar.exe", "winrar.exe"]);
+let OtherArchivers = dynamic(["tar.exe", "bsdtar", "makecab.exe", "diantz.exe", "powershell.exe", "powershell.exe.mui", "pwsh.exe", "pwsh.dll"]);  // OriginalFileName of tar.exe is bsdtar, of powershell.exe PowerShell.EXE.MUI, of pwsh.exe pwsh.dll
+let RarDescription = "Command line RAR";  // console Rar.exe has an empty OriginalFileName
+// Backup software. Example names: verify against your own telemetry.
+let ExcludedParents = dynamic(["veeamagent.exe", "cvd.exe"]);
+// Build tools are excluded only when the command line points at a build output folder.
+let BuildParents = dynamic(["msbuild.exe", "devenv.exe", "java.exe"]);  // never dropped with a password, share or user-data source
+let BuildOutputRx = @"(?i)[\\/](build|dist|out|target)[\\/]";
+// Create gates: 7z/rar command verb (first non-switch token after the image, quoted or not), tar -c (mode right after the image), PowerShell zip cmdlets
+let SevenRarCreateRx = @"(?i)^\s*(\x22[^\x22]*\x22|[^\x22]*?\.exe|\S+)\s+(\x22?-[^\x22\s]*(\x22[^\x22]*\x22)?\S*\s+)*\x22?(a|u|mf?)\x22?\s";
+let TarCreateRx = @"^\s*(\x22[^\x22]*\x22|\S+)\s+(-?[A-Za-z]*c[A-Za-z]*|.*\s-[A-Za-z]*c[A-Za-z]*|.*--create)(\s|$)";
+let PsCreateRx = @"(?i)compress-archive\b|io\.compression\.zipfile\]::createfromdirectory|zipfileextensions\]::createentryfromfile";
+// Signals: -p<pwd> / -hp<pwd> / -mhe[=on] (not -p-, not -mhe=off), -v<size>, shares or user data, staging folders
+let PasswordRx = @"(?i)(^|[\s\x22])-(h?p([^-\s]\S*)?|mhe(=on)?)([\s\x22]|$)";
+let SplitRx = @"(?i)(^|[\s\x22])-v\d+(\.\d+)?[bkmg]?([\s\x22]|$)";
+// Share (\\server\share, \\?\UNC\server\share; not \\?\C: or \\.\) is tested without the output archive (ArchiveTokenRx, OutputArgRx), so writing to a NAS is not a sweep
+let ShareRx = @"(?i)(^|[\s\x22'=])\\\\([^\\\s\x22?.][^\\\s\x22]*|\?\\unc\\[^\\\s\x22]+)\\[^\\\s\x22]+";
+// Profiles, whole user folders and whole drives (C:\, C:\*) are also tested without the tar -C / --directory value (DirArgRx)
+let MassDataRx = @"(?i)((^|[\s\x22'=%]|[a-z]:|(^|[\s\x22'=])/[a-z])[\\/]users([\\/]([^\\/\x22']+[\\/]?(onedrive[^\\/\x22']*[\\/])?)?)?|%userprofile%[\\/]?|\$env:userprofile[\\/]?|(~|\$home)[\\/])((documents|desktop|downloads)[\\/]?)?(\*[^\s\x22']*)?([\s\x22']|$)";
+let DriveRootRx = @"(?i)(^|[\s\x22'])[a-z]:[\\/](\*(\.\*)?)?([\s\x22']|$)";
+let DocTypesRx = @"(?i)\*\.(pst|ost|docx?|xlsx?|pptx?|pdf|kdbx)\b";
+let ArchiveTokenRx = @"(?i)^(\s*(\x22[^\x22]*\x22|[^\x22]*?\.exe|\S+)\s+(\x22?-[^\x22\s]*(\x22[^\x22]*\x22)?\S*\s+)*\x22?(a|u|mf?)\x22?\s+(\x22?-[^\x22\s]*(\x22[^\x22]*\x22)?\S*\s+)*)(\x22[^\x22]*\x22|\S+)";
+let OutputArgRx = @"(?i)\s-DestinationPath\s+\S+|,\s*[\x22\x27]\\\\[^\x22\x27]+[\x22\x27]\s*\)";  // also a UNC 2nd argument of CreateFromDirectory
+let TarFileArgRx = @"\s-[A-Za-z]*f\s+\S+";  // tar -f / -czf output; tar only (rar -df takes no value)
+// tar -C / --directory value, and 7-Zip/rar exclusion switches (-x!, -xr!*.pdf, -x@list, -x*.pdf) name what is left out
+let DirArgRx = @"(\s-C|\s--directory)\s+\S+|\s\x22?-[xX]([rR][-0]?)?[!@*]\S*";
+// Staging is tested without the archiver's own image path, so an archiver installed under ProgramData is not staging
+let ImageTokenRx = @"^\s*(\x22[^\x22]*\x22|\S+)";
+let StagingRx = @"(?i)([a-z]:|^|[\s\x22'])[\\/](c[\\/])?(programdata|users[\\/]public|perflogs|windows[\\/]temp|\$recycle\.bin)[\\/]|[\\/]appdata[\\/]local[\\/]temp[\\/]|\$\{?env:(temp|tmp|programdata|public|allusersprofile)\b|%(temp|tmp|programdata|public|allusersprofile)%|(%(windir|systemroot|localappdata)%|\$env:(windir|systemroot|localappdata))[\\/]temp[\\/]";
+
+// --- 2. BASE: archivers creating an archive ---
+DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where FileName in~ (SevenRarNames) or FileName in~ (OtherArchivers) or ProcessVersionInfoOriginalFileName in~ (SevenRarNames)
+    or ProcessVersionInfoOriginalFileName in~ (OtherArchivers) or ProcessVersionInfoFileDescription =~ RarDescription
+| where not(InitiatingProcessFileName in~ (ExcludedParents))
+| extend SevenRar = FileName in~ (SevenRarNames) or ProcessVersionInfoOriginalFileName in~ (SevenRarNames) or ProcessVersionInfoFileDescription =~ RarDescription,
+    Img = iff(ProcessVersionInfoOriginalFileName in~ (OtherArchivers), ProcessVersionInfoOriginalFileName, FileName)
+| where case(
+    SevenRar, ProcessCommandLine matches regex SevenRarCreateRx,
+    Img in~ ("tar.exe", "bsdtar"), ProcessCommandLine matches regex TarCreateRx,
+    Img in~ ("powershell.exe", "powershell.exe.mui", "pwsh.exe", "pwsh.dll"), ProcessCommandLine matches regex PsCreateRx,
+    true)   // makecab / diantz only ever create cabinets
+
+// --- 3. BEHAVIOR LABELS (first match wins; unlabelled events are dropped) ---
+| extend Args = replace_regex(ProcessCommandLine, ImageTokenRx, ""),
+    Out = replace_regex(case(SevenRar, replace_regex(ProcessCommandLine, ArchiveTokenRx, @"\1"),
+        Img in~ ("tar.exe", "bsdtar"), replace_regex(ProcessCommandLine, TarFileArgRx, " "), ProcessCommandLine), OutputArgRx, " ")
+| extend Src = replace_regex(Out, DirArgRx, " ")
+| extend Pwd = SevenRar and ProcessCommandLine matches regex PasswordRx,
+    Split = ProcessCommandLine matches regex SplitRx,
+    Share = Out matches regex ShareRx,
+    UserData = Src matches regex MassDataRx or Src matches regex DriveRootRx,
+    Staging = Args matches regex StagingRx,
+    Renamed = (ProcessVersionInfoOriginalFileName in~ (SevenRarNames) or ProcessVersionInfoFileDescription =~ RarDescription) and not(FileName in~ (SevenRarNames))
+| extend MassData = Share or UserData or Src matches regex DocTypesRx
+| where not(InitiatingProcessFileName in~ (BuildParents) and ProcessCommandLine matches regex BuildOutputRx and not(Pwd or Share or UserData))
+| extend Signal = case(
+    Pwd, "Password-Protected or Header-Encrypted Archive",
+    Split, "Split Archive Volumes",
+    MassData, "Archive of Network Share or Mass User Data",
+    Staging, "Archive Touches Staging Path",
+    Renamed, "Renamed Archiver",
+    "")
+| where isnotempty(Signal)
+| extend Severity = iff(Pwd and (MassData or Staging), "critical", "high")
+
+// --- 4. TRIAGE OUTPUT ---
+| project Timestamp, DeviceName, AccountName, Severity, Signal, Pwd, Split, MassData, Staging, Renamed,
+    FileName, ProcessVersionInfoOriginalFileName, ProcessVersionInfoFileDescription, FolderPath, ProcessCommandLine,
+    InitiatingProcessFileName, InitiatingProcessCommandLine
+| sort by Severity asc, Timestamp desc

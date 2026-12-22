@@ -1,0 +1,63 @@
+// Threat Hunt: Device-Code Phishing Followed by Rogue Entra Device Registration or Scripted Token Use
+// MITRE ATT&CK: T1098.005 (Account Manipulation: Device Registration), T1528 (Steal Application Access Token)
+// Platform: Microsoft Sentinel (SigninLogs, AADNonInteractiveUserSignInLogs, AuditLogs)
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 7d;
+let CorrelationWindow = 24h;                 // follow-up activity must start within this long after the device-code sign-in
+let AllowedUsers = dynamic([]);              // UPNs that legitimately use device code (e.g. admins running az login --use-device-code)
+let AllowedDeviceCodeApps = dynamic([]);     // AppId GUIDs approved for device code (e.g. Teams Rooms); attackers can reuse first-party client IDs
+// Scripted HTTP clients (incl. PHP/Java/Perl kit backends), PowerShell defaults (TokenTactics/AADInternals) and headless browsers seen redeeming phished tokens.
+let ScriptedUaRx = @"(?i)^(python-requests|python-httpx|python-urllib3?|node-fetch|node|undici|axios|aiohttp|go-http-client|curl|okhttp|got|java(-http-client)?|apache-httpclient|guzzlehttp|postmanruntime|wget|pycurl|bun|deno|libwww-perl)(/|\s|$)|aiohttp/|HeadlessChrome/|WindowsPowerShell/|\bPowerShell/";
+// MH- + 16 hex, ROADtools DESKTOP- + 8, Device- + 8 hex, GraphSpy default. Real Windows defaults are DESKTOP- + 7.
+// DESKTOP- + 6 (another ROADtools variant) is a valid hostname too, so it is left to RogueOsBuilds.
+let RogueNameRx = @"^(MH-[0-9A-F]{16}|DESKTOP-[A-Z0-9]{8}|Device-[0-9A-Fa-f]{8}|GraphSpy-Device)$";
+let RogueOsBuilds = dynamic(["10.0.19041.928", "10.0.19045.2006", "10.0.19045.0", "10.0.26100"]);  // exact values; real devices report a full revision
+let DeviceOps = dynamic(["Add device", "Register device", "Add registered owner to device", "Add registered users to device"]);
+// Microsoft does not document which TargetResources entry holds the user on owner/user events: search them all
+let TargetUpnRx = @"\x22userPrincipalName\x22\s*:\s*\x22([^\x22]+)\x22";
+
+// --- 2. DEVICE-CODE SIGN-INS (any result: the first one often fails with AADSTS50199) ---
+let DeviceCode = union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated >= ago(Lookback)
+| where AuthenticationProtocol == "deviceCode"
+| where not(UserPrincipalName in~ (AllowedUsers)) and not(AppId in~ (AllowedDeviceCodeApps))
+| project User = tolower(UserPrincipalName), DcTime = TimeGenerated, DcIP = IPAddress, DcApp = AppDisplayName, DcResult = ResultType
+| where isnotempty(User);  // empty join keys match each other
+
+// --- 3. FOLLOW-UPS: scripted-UA sign-ins and device registrations ---
+let Scripted = union SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated >= ago(Lookback)
+| where tolower(UserPrincipalName) in ((DeviceCode | distinct User))
+| where UserAgent matches regex ScriptedUaRx
+| project User = tolower(UserPrincipalName), FTime = TimeGenerated, Kind = "ScriptedUA", Detail = UserAgent, FIP = IPAddress;
+let Registrations = AuditLogs
+| where TimeGenerated >= ago(Lookback)
+| where OperationName in~ (DeviceOps)
+| mv-apply P = TargetResources[0].modifiedProperties on (
+    summarize Props = make_bag(bag_pack(tostring(P.displayName), trim(@"[\[\]\x22 ]+", tostring(P.newValue)))))
+| extend Upn = tolower(coalesce(tostring(InitiatedBy.user.userPrincipalName), extract(TargetUpnRx, 1, tostring(TargetResources)))),
+    Name = coalesce(tostring(Props.CloudDisplayName), tostring(TargetResources[0].displayName))
+// owner/user events carry the UPN, "Add device" carries the device properties: stitch them by CorrelationId
+| summarize FTime = min(TimeGenerated), Ops = make_set(OperationName), User = take_anyif(Upn, isnotempty(Upn)),
+    DeviceName = take_anyif(Name, isnotempty(Name) and OperationName in~ ("Add device", "Register device")),
+    OsVersion = take_anyif(tostring(Props.CloudDeviceOSVersion), isnotempty(tostring(Props.CloudDeviceOSVersion))) by CorrelationId
+| where set_has_element(Ops, "Add device") or set_has_element(Ops, "Register device")
+| where isnotempty(User)
+| extend Kind = iff(DeviceName matches regex RogueNameRx or OsVersion in (RogueOsBuilds), "RogueDevice", "DeviceReg")
+| project User, FTime, Kind, Detail = strcat(DeviceName, " | ", OsVersion), FIP = "";
+
+// --- 4. CORRELATE, LABEL AND RANK ---
+DeviceCode
+| join kind=inner (union Scripted, Registrations) on User
+| where FTime between (DcTime .. (DcTime + CorrelationWindow))
+| summarize DcTime = min(DcTime), FirstFollowUp = min(FTime), Kinds = make_set(Kind), Details = make_set(Detail, 20),
+    FollowUpIPs = make_set_if(FIP, isnotempty(FIP), 20), DcIPs = make_set(DcIP, 20), DcApps = make_set(DcApp, 5),
+    DcResults = make_set(DcResult, 5) by User
+| extend NewIPs = set_difference(FollowUpIPs, DcIPs)
+| extend Signal = case(set_has_element(Kinds, "RogueDevice"), "Rogue Device Registration after Device Code",
+    set_has_element(Kinds, "DeviceReg"), "Device Registration after Device Code",
+    "Scripted Sign-in after Device Code")
+| extend Severity = iff(set_has_element(Kinds, "RogueDevice"), "critical", "high")
+| project Severity, Signal, User, DcTime, FirstFollowUp, Details, DcApps, DcResults, DcIPs, NewIPs, Kinds
+| sort by Severity asc, FirstFollowUp desc

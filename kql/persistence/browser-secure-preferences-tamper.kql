@@ -1,0 +1,65 @@
+// Threat Hunt: Chromium Secure Preferences Tampering, Headless CDP Extension Install and OpenCode --auto Runner (ClickFix "PDF Viewer")
+// MITRE ATT&CK: T1176.001 (Browser Extensions), T1053.005 (Scheduled Task)
+// Windows. Behaviour first; the IOC list only raises Severity on rows that already hit.
+
+// --- 1. TUNABLE PARAMETERS ---
+let Lookback = 14d;
+let BrowserProcs = dynamic(["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe"]);
+// Browser updaters/elevation services allowed to rewrite preferences. Example names: verify against your telemetry.
+let BrowserHelpers = dynamic(["elevation_service.exe", "updater.exe", "googleupdate.exe", "microsoftedgeupdate.exe", "braveupdate.exe", "opera_autoupdate.exe"]);
+let ScriptHosts = dynamic(["powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe", "python.exe", "pythonw.exe", "rundll32.exe"]);
+// Selenium/Puppeteer/Playwright/Cypress drivers and JS runtimes that launch headless browsers with a debug port.
+// node.exe, bun.exe and deno.exe are here, so a loader run by one of them is missed.
+let AutomationParents = dynamic(["chromedriver.exe", "msedgedriver.exe", "node.exe", "testhost.exe", "cypress.exe", "bun.exe", "deno.exe"]);
+let TaskParents = dynamic(["svchost.exe", "taskeng.exe"]);  // Task Scheduler service hosts the task's PowerShell
+// Chrome/Edge (+ Beta/Dev/SxS), Brave (+ Beta/Nightly), Vivaldi user-data dirs and Opera's Stable profile
+let UserDataRx = @"(?i)\\(google\\chrome|microsoft\\edge|bravesoftware\\brave-browser(-beta|-nightly)?|vivaldi)( beta| dev| sxs| nightly)?\\user data\\|\\opera software\\opera (gx )?stable\\";
+// Chromium on Windows accepts --, - and / switch prefixes; arguments may be quoted
+let HeadlessRx = @"(?i)(^|[\s\x22])(--?|/)headless([=\x22\s]|$)";  // any value, quoted or not (--headless="new")
+let DebugOrExtRx = @"(?i)(^|[\s\x22])(--?|/)(remote-debugging-(port|pipe)|load-extension)(=|[\x22\s]|$)";
+let OpencodeRx = @"(?i)\bopencode\b";
+let AutoRx = @"(?i)(^|[\s\x22])--auto(=[^\s\x22]*)?([\x22\s]|$)";
+let LocalAppDataRx = @"(?i)\\appdata\\local\\";
+let OpencodeInstallRx = @"(?i)\\appdata\\local\\(microsoft\\winget|pnpm|pnpm-cache\\dlx|npm-cache\\_npx|volta|mise|fnm_multishells|yarn)\\";  // add your sanctioned per-user install folders
+let IocRx = @"(?i)\\pdfviewer(ext)?([\\\x22\s]|$)|kklpcoclpjjfiboodbmcpogicnanoopp|pdfviewermaintenance|wln\.ink|macbookboost\.pro|macosboost\.pro|doghodl\.com";
+
+// --- 2a. Preferences / Secure Preferences written by a process that is not the browser ---
+let PrefWrites = DeviceFileEvents
+| where Timestamp > ago(Lookback)
+| where ActionType in ("FileCreated", "FileModified", "FileRenamed")
+| where FileName in~ ("Secure Preferences", "Preferences")
+| where not(InitiatingProcessFileName in~ (BrowserProcs) or InitiatingProcessFileName in~ (BrowserHelpers))
+// Secure Preferences anywhere from a script host also catches writes through the installer's temporary junction
+| where FolderPath matches regex UserDataRx or (FileName =~ "Secure Preferences" and InitiatingProcessFileName in~ (ScriptHosts))
+| extend Signal = "Browser Preferences Written by Non-Browser Process"
+| project Timestamp, DeviceName, AccountName = InitiatingProcessAccountName, Signal, Process = InitiatingProcessFileName,
+    Path = FolderPath, CommandLine = InitiatingProcessCommandLine, Parent = InitiatingProcessParentFileName, ParentCommandLine = "";
+
+// --- 2b. Headless browser with CDP/unpacked extension, and OpenCode in auto-approve mode ---
+let ProcLaunches = DeviceProcessEvents
+| where Timestamp > ago(Lookback)
+| where FileName in~ (BrowserProcs) or FileName in~ ("opencode.exe", "node.exe")
+| extend OpenCodeAuto = (FileName =~ "opencode.exe" or (FileName =~ "node.exe" and ProcessCommandLine matches regex OpencodeRx))
+    and ProcessCommandLine matches regex AutoRx,
+    // only where the OpenCode binary or script lives: Volta/fnm keep node.exe itself under LocalAppData
+    OcPath = iff(FileName =~ "opencode.exe", FolderPath, extract(@"(?i)(\S*\bopencode\b\S*)", 1, ProcessCommandLine))
+| extend Signal = case(
+    FileName in~ (BrowserProcs) and ProcessCommandLine matches regex DebugOrExtRx
+        and (ProcessCommandLine matches regex HeadlessRx or InitiatingProcessFileName in~ (ScriptHosts))
+        and not(InitiatingProcessFileName in~ (BrowserProcs) or InitiatingProcessFileName in~ (AutomationParents)),
+        "Headless Browser with Debug Port or Unpacked Extension from Non-Browser Parent",
+    OpenCodeAuto and InitiatingProcessFileName in~ (ScriptHosts) and InitiatingProcessParentFileName in~ (TaskParents),
+        "OpenCode --auto Launched by Scheduled Task Script",
+    OpenCodeAuto and OcPath matches regex LocalAppDataRx and not(OcPath matches regex OpencodeInstallRx),
+        "OpenCode --auto from Unusual LocalAppData Folder",
+    "")
+| where isnotempty(Signal)
+| project Timestamp, DeviceName, AccountName, Signal, Process = FileName, Path = FolderPath, CommandLine = ProcessCommandLine,
+    Parent = InitiatingProcessFileName, ParentCommandLine = InitiatingProcessCommandLine;
+
+// --- 3. IOC LABEL + TRIAGE OUTPUT ---
+union PrefWrites, ProcLaunches
+| extend IocHit = strcat(Path, " ", CommandLine, " ", ParentCommandLine) matches regex IocRx
+| extend Severity = iff(IocHit, "critical", "high")
+| project Timestamp, DeviceName, AccountName, Severity, Signal, IocHit, Process, Path, CommandLine, Parent, ParentCommandLine
+| sort by DeviceName asc, Timestamp asc

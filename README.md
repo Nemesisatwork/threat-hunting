@@ -65,6 +65,14 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-CQL-0007` | CQL | Defense Evasion | `T1562.001` | [Microsoft Defender Tampering - Protection Disabled, Exclusions, Service Stop or Policy Registry](cql/defense-evasion/defender-tampering.md) |
 | `TH-SPL-0008` | SPL | Credential Access | `T1003.006` | [DCSync - Directory Replication Rights Used by a Non-DC Account (Event 4662)](spl/credential-access/dcsync-replication-from-non-dc.md) |
 | `TH-SPL-0009` | SPL | Discovery | `T1482`, `T1087.002`, `T1069.002` | [Active Directory Discovery Burst - Trusts, Privileged Groups, Domain Accounts and AD Recon Tools](spl/discovery/ad-discovery-burst.md) |
+| `TH-KQL-0008` | KQL | Collection | `T1560.001`, `T1074.001` | [Archive Staging Before Exfiltration - Password-Protected, Split, Share/Mass-Data or Staging-Path Archives](kql/collection/archive-staging-before-exfil.md) |
+| `TH-CQL-0008` | CQL | Exfiltration | `T1567.002` | [Cloud Sync Tool Exfiltration - rclone, MEGAcmd, restic, AzCopy, AWS CLI and gsutil Uploads](cql/exfiltration/cloud-sync-tool-exfil.md) |
+| `TH-SPL-0010` | SPL | Exfiltration | `T1567.002`, `T1567.003` | [Large Uploads to File-Sharing, Paste or Unsanctioned Web Services (Proxy Logs)](spl/exfiltration/large-upload-to-file-sharing.md) |
+| `TH-KQL-0009` | KQL | Persistence | `T1098.005`, `T1528` | [Device-Code Phishing Followed by Rogue Entra Device Registration or Scripted Token Use](kql/persistence/device-code-phish-rogue-device-registration.md) |
+| `TH-SPL-0011` | SPL | Initial Access | `T1190`, `T1505.003` | [Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides](spl/initial-access/mitel-micollab-webshell.md) |
+| `TH-CQL-0009` | CQL | Credential Access | `T1555.003`, `T1555.004`, `T1552.001`, `T1552.004` | [Script Host Credential Harvest - Browser Stores, Credential Manager, PuTTY/WinSCP/FileZilla and SSH Keys](cql/credential-access/script-host-credential-harvest.md) |
+| `TH-KQL-0010` | KQL | Persistence | `T1176.001`, `T1053.005` | [Chromium Secure Preferences Tampering, Headless CDP Extension Install and OpenCode --auto Runner (ClickFix PDF Viewer)](kql/persistence/browser-secure-preferences-tamper.md) |
+| `TH-SPL-0012` | SPL | Initial Access | `T1190`, `T1505.003` | [Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)](spl/initial-access/veeam-vspc-exploitation.md) |
 
 ---
 
