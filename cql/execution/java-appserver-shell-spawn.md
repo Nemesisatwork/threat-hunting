@@ -27,17 +27,17 @@ query_file: java-appserver-shell-spawn.cql
 - **Prerequisites:** Falcon sensor on hosts that run Roller or other Java app servers (Windows or Linux), with `CommandLine` collected.
 
 ## Query Logic
-1. **Base Telemetry Scope:** Process creations whose parent is `java`, `javaw` or `tomcat<N>` (with or without `.exe`) and whose image is a shell, Python/Perl, or a recon/download tool. `git`, `mvn` and `hostname` images are not in the list.
+1. **Base Telemetry Scope:** Process creations whose parent is `java`, `javaw` or `tomcat<N>` (with or without `.exe`) and whose image is a shell, Python/Perl, `cat`, `net`, or a recon/download tool. `git`, `mvn` and `hostname` images are not in the list. `cat` and `net` started directly by Java only match with the arguments in the `Recon Command` label.
 2. **Environment Exclusions:** Drops allowlisted hosts (`jenkins_agent_example`).
 3. **Modular Behavior Indicators:** A `case` block (first match wins) labels:
    - `Reverse Shell`: `/dev/tcp/`, `bash -i`, `nc -e`, `mkfifo`, `socat ... exec`, `pty.spawn`, `socket.socket`.
-   - `Encoded PowerShell`: `powershell`/`pwsh` with `-e`, `-enc`, `-EncodedCommand` (any `-e...` switch) followed by 20 or more base64 characters.
+   - `Encoded PowerShell`: `powershell`/`pwsh` with `-e`, `-ec`, `-en` or any switch starting with `-enc` (such as `-EncodedCommand`), followed by 20 or more base64 characters. The switch must stand on its own, so a folder path that ends in `/en` does not match. It may be in quotes (`"-enc"`).
    - `Download or Payload Staging`: `curl`, `wget`, `certutil`, `Net.WebClient`, `DownloadString/File`, `Invoke-WebRequest`, `iwr`, `bitsadmin`, `Start-BitsTransfer`.
-   - `Recon Command`: `whoami`, `ipconfig`, `ifconfig`, `systeminfo`, `uname -a`, `net user/group/localgroup`, `cat /etc/passwd|shadow`.
-   - `Chained Recon (id/hostname)`: `id` or `hostname` only when chained with `;`, `&`, `&&` or `|` (for example `cd /tmp; id`). A bare `hostname`, `hostname -f` or `id -gn <user>` is dropped, because JVMs and Hadoop-style libraries run those on their own.
+   - `Recon Command`: `whoami`, `ipconfig`, `ifconfig`, `systeminfo`, `uname -a`, `net user/group/localgroup` (also as `net.exe` or a quoted full path), `cat /etc/passwd|shadow`.
+   - `Chained Recon (id/hostname)`: `id` or `hostname` only when chained with `;`, `&`, `&&` or `|` (for example `cd /tmp; id`). `id` with a redirect counts in a chain too: after the joining sign (`cd /tmp;id>/tmp/o`, `cd /tmp && id 2>&1`) or as the first command after `-c` (`sh -c "id>/tmp/o;ls"`). The target must be a path that starts with `/`, `~` or `.` (after a joining sign also `&`), so SQL such as `a || id > b` and `where id>5` does not match. A bare `hostname`, `hostname -f` or `id` with a switch (`id -gn <user>`, `id -u`, also when chained) is dropped, because JVMs and Hadoop-style libraries run those on their own.
    - `Recon/Download Tool Spawned by Java`: `whoami`, `curl`, `wget`, `certutil`, `bitsadmin`, `nc`, `ncat` started directly.
    A shell whose command line matches none of these is dropped, because a `case` with no matching branch drops the event.
-4. **Aggregation & Triage Output:** Groups by host, user and label with counts, first/last seen and up to ten parent/image/command-line samples.
+4. **Aggregation & Triage Output:** Groups by host, user and label with counts, first/last seen and up to ten samples each of parent, image and command line. These are separate lists, not matched pairs. The sort keeps up to 20000 rows, so a reverse shell seen once is not cut off.
 
 ### How to Adapt This Query
 - **Allowlist hosts:** Replace `jenkins_agent_example` with Jenkins agents, build servers and CI runners. On those hosts `java` legitimately runs `curl`, `wget` and shell scripts all day; do not hunt them with this query unscoped.
@@ -54,8 +54,11 @@ query_file: java-appserver-shell-spawn.cql
 
 ## Known False Positives
 - Jenkins, TeamCity agents, Gradle/Maven builds that run `curl`/`wget` or `powershell -enc` in build steps (allowlist those hosts).
-- Monitoring agents written in Java that run `whoami` or `ifconfig` to describe the host.
+- Monitoring or inventory agents written in Java that run `whoami`, `net user`, `net localgroup` or `cat /etc/passwd`, or `ifconfig` through a shell, to describe the host.
 - Admin scripts launched from a Java scheduler (Quartz jobs, Elasticsearch/Kafka wrappers) that chain `hostname` with other commands.
+- Not covered: `uname`, `ipconfig`, `ifconfig` and `systeminfo` started directly by Java without a shell. Java libraries run these to read the platform or MAC address. They match only inside a shell or script command line.
+- Not covered: recon inside a command substitution, such as `ping $(whoami).example.com`. Startup scripts also use `$(whoami)`.
+- Not covered: a plain file name as the target (`cd /tmp;id>out.txt`, `sh -c "id>out.txt;ls"`), `id>file` with no other command, `hostname>file`, a redirect behind a full path (`/usr/bin/id>/tmp/o;ls`), and a numbered redirect right after `-c` (`sh -c "id 2>&1;ls"`).
 - Not covered: shells started by a wrapper or service process instead of `java`, and Roller payloads that stay in memory (no child process).
 
 **Single-source caveat:** the "actively exploited" status comes from Apache's oss-security post and the CISA KEV entry; no public write-up of the post-exploitation commands exists, so the labels describe common Java RCE follow-up, not observed Roller attacks.

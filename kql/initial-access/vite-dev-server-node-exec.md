@@ -37,7 +37,8 @@ query_file: vite-dev-server-node-exec.kql
 - **`ExcludedDevices`:** Add CI runners whose test suites legitimately run `curl` or `whoami` from node.
 - **`DirectTools`:** Remove `curl`/`curl.exe` if your build scripts call it through node and it floods results; the `Download` label still catches `curl` inside shell command lines.
 - **Recon label:** Matches whole words only, so `next dev --hostname` or `vite --host` do not count as recon.
-- **Recon label:** `tasklist` and `id` with arguments (`id -u`) are left out because node tooling runs them routinely; only a bare or chained `id` counts.
+- **Recon label:** `tasklist` and `id` with arguments (`id -u`) are left out because node tooling runs them routinely; only a bare or chained `id`, or one with a numbered redirect (`id 2>&1`), counts. `id>file` is not matched, because it looks like SQL (`id>5`).
+- **Recon label:** The same commands inside `$(...)` count when no argument follows them, for example `echo $(hostname)`, `$(whoami;id)` or `$(whoami 2>/dev/null)`. The command must come first inside the brackets: `$(cd /tmp;id)` is missed, while in `$(cd /tmp; whoami)` only the separate `whoami` process is caught. Plain brackets such as `count(id)` and `$(id -u)` do not. Backticks count for every listed command except `id`, because `` `id` `` is also a column name in MySQL.
 - **Known gap:** a node-spawned `powershell -enc <base64>` matches no label and is dropped. Adding it without decoding risks noise from tools that launch encoded PowerShell; if you add it, review hits by hand.
 - **Indicators (dated Dec 2026, will go stale):** payload `cellbudget.exe` (SHA-256 `ed8381e7d14b8df61dc73133c030d1cce3e51c867853f192792cf5f1518516f0`), C2 `verify.windows-upgrade[.]app`, IPs 167.254.242[.]39 and 185.189.160[.]75. Search for these separately; they are not in the query logic.
 
@@ -49,7 +50,7 @@ query_file: vite-dev-server-node-exec.kql
 
 ## Known False Positives
 - npm `postinstall` scripts or build tools that call `curl`/`wget` to fetch binaries.
-- Test suites that run `whoami` or `hostname` to build fixtures.
+- Test suites that run `whoami` or `hostname` to build fixtures, and npm scripts that use `$(hostname)` or the backtick form to set a host name.
 - Developer tools such as Electron apps (VS Code extensions) that run under a `node`-named process.
 
 ## References

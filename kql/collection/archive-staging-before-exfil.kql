@@ -28,7 +28,7 @@ let DriveRootRx = @"(?i)(^|[\s\x22'])[a-z]:[\\/](\*(\.\*)?)?([\s\x22']|$)";
 let DocTypesRx = @"(?i)\*\.(pst|ost|docx?|xlsx?|pptx?|pdf|kdbx)\b";
 let ArchiveTokenRx = @"(?i)^(\s*(\x22[^\x22]*\x22|[^\x22]*?\.exe|\S+)\s+(\x22?-[^\x22\s]*(\x22[^\x22]*\x22)?\S*\s+)*\x22?(a|u|mf?)\x22?\s+(\x22?-[^\x22\s]*(\x22[^\x22]*\x22)?\S*\s+)*)(\x22[^\x22]*\x22|\S+)";
 let OutputArgRx = @"(?i)\s-DestinationPath\s+\S+|,\s*[\x22\x27]\\\\[^\x22\x27]+[\x22\x27]\s*\)";  // also a UNC 2nd argument of CreateFromDirectory
-let TarFileArgRx = @"\s-[A-Za-z]*f\s+\S+";  // tar -f / -czf output; tar only (rar -df takes no value)
+let TarFileArgRx = @"^\s*(\x22[^\x22]*\x22|\S+)\s+[A-Za-z]*f[A-Za-z]*\s+\S+|\s(-[A-Za-z]*f\s+|--file(=|\s+))\S+";  // tar cf (right after the image) / -f / -czf / --file output; tar only (rar -df takes no value)
 // tar -C / --directory value, and 7-Zip/rar exclusion switches (-x!, -xr!*.pdf, -x@list, -x*.pdf) name what is left out
 let DirArgRx = @"(\s-C|\s--directory)\s+\S+|\s\x22?-[xX]([rR][-0]?)?[!@*]\S*";
 // Staging is tested without the archiver's own image path, so an archiver installed under ProgramData is not staging
@@ -52,7 +52,7 @@ DeviceProcessEvents
 // --- 3. BEHAVIOR LABELS (first match wins; unlabelled events are dropped) ---
 | extend Args = replace_regex(ProcessCommandLine, ImageTokenRx, ""),
     Out = replace_regex(case(SevenRar, replace_regex(ProcessCommandLine, ArchiveTokenRx, @"\1"),
-        Img in~ ("tar.exe", "bsdtar"), replace_regex(ProcessCommandLine, TarFileArgRx, " "), ProcessCommandLine), OutputArgRx, " ")
+        Img in~ ("tar.exe", "bsdtar"), replace_regex(ProcessCommandLine, TarFileArgRx, @"\1 "), ProcessCommandLine), OutputArgRx, " ")
 | extend Src = replace_regex(Out, DirArgRx, " ")
 | extend Pwd = SevenRar and ProcessCommandLine matches regex PasswordRx,
     Split = ProcessCommandLine matches regex SplitRx,

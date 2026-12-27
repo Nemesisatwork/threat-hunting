@@ -1,9 +1,9 @@
 // Threat Hunt: Drupal Fail2Install (CVE-2026-132165 / CVE-2026-136716) - web server writing PHP files
 // MITRE ATT&CK: T1505.003 (Web Shell), T1190 (Exploit Public-Facing Application)
-// After the installer is re-run, the attacker rewrites settings.php and drops PHP into the docroot as the web server user.
+// After the installer is re-run, the attacker rewrites settings.php and drops PHP files as the web server user.
 
 // --- 1. TUNABLE PARAMETERS ---
-let Lookback = 30d;
+let Lookback = 30d;     // the most Defender advanced hunting keeps; to reach 18 Nov 2026 run it in Sentinel (TimeGenerated, not Timestamp) with a longer Lookback
 let WebProcRx = @"(?i)^(httpd|apache2|nginx|w3wp|php(-cgi|-fpm[\d.]*|\d[\d.]*)?)(\.exe)?$";   // web server and PHP runtimes
 let PhpFileRx = @"(?i)\.(php\d?|pht(ml)?|phar)$";
 let TwigCacheRx = @"(?i)[\\/]files[\\/]php[\\/]twig[\\/][^\\/]+[\\/][^\\/]+\.php$";                                    // Drupal's compiled Twig templates
@@ -23,7 +23,7 @@ DeviceFileEvents
 | extend Signal = case(
     FolderPath matches regex SettingsRx, "1 High: settings.php changed by the web server (installer re-entry?)",
     FolderPath matches regex PublicFilesRx, "2 Web shell: PHP file in public files",
-    "3 Review: PHP file written in the docroot")
+    "3 Review: PHP file written elsewhere by the web server")
 
 // --- 4. TRIAGE OUTPUT ---
 | summarize

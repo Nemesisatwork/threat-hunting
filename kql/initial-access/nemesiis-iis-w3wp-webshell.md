@@ -34,7 +34,7 @@ query_file: nemesiis-iis-w3wp-webshell.kql
 4. **Triage Output:** One row per server and app pool with the signals seen, command lines or file paths, counts and first/last seen, sorted by number of distinct signals.
 
 ### How to Adapt This Query
-- **`Lookback`:** Keep it at least back to 8 Dec 2026, when exploitation started.
+- **`Lookback`:** The default 30d is the most that Defender advanced hunting keeps. Exploitation started on 8 Dec 2026. Once that date is more than 30 days ago, run the hunt in Sentinel with a longer `Lookback` and portal time range, if your workspace keeps the data that long. The Sentinel tables have no `Timestamp` column, so replace `Timestamp` with `TimeGenerated` there.
 - **`ExcludedDevices`:** Add build or test web servers where apps legitimately shell out.
 - **`SuspiciousChildren`:** Add other tools seen in your environment; never add `vbc.exe`, `csc.exe` or `cvtres.exe` (normal page compilation).
 - **`WebRoots`:** Add custom site folders if your sites do not live under `inetpub`.

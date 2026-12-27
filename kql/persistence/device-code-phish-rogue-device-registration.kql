@@ -29,6 +29,7 @@ let DeviceCode = union SigninLogs, AADNonInteractiveUserSignInLogs
 let Scripted = union SigninLogs, AADNonInteractiveUserSignInLogs
 | where TimeGenerated >= ago(Lookback)
 | where tolower(UserPrincipalName) in ((DeviceCode | distinct User))
+| where AuthenticationProtocol != "deviceCode"  // a device-code sign-in or its retry is not its own follow-up
 | where UserAgent matches regex ScriptedUaRx
 | project User = tolower(UserPrincipalName), FTime = TimeGenerated, Kind = "ScriptedUA", Detail = UserAgent, FIP = IPAddress;
 let Registrations = AuditLogs

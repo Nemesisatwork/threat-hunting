@@ -27,6 +27,10 @@ AuditLogs
 | where TimeGenerated >= ago(Lookback)
 | where Category =~ "ApplicationManagement"
 | where OperationName in~ (TargetOperations)
+// Direct grants can have the resource API (e.g. Microsoft Graph) as target; the client app is then in ServicePrincipal.*
+| mv-apply P = TargetResources[0].modifiedProperties on (
+    summarize Props = make_bag(bag_pack(tostring(P.displayName), trim(@"[\x22\s]+", tostring(P.newValue)))))
+| extend ClientId = tostring(Props["ServicePrincipal.ObjectID"])
 | extend
     // Consent can be initiated by a user or by an app/service principal
     ActorUPN = coalesce(
@@ -35,8 +39,8 @@ AuditLogs
     ActorIP = coalesce(
         tostring(InitiatedBy.user.ipAddress),
         tostring(InitiatedBy.app.ipAddress)),
-    AppDisplayName = tostring(TargetResources[0].displayName),
-    ServicePrincipalId = tostring(TargetResources[0].id),
+    AppDisplayName = iff(isnotempty(ClientId), tostring(Props["ServicePrincipal.DisplayName"]), tostring(TargetResources[0].displayName)),
+    ServicePrincipalId = coalesce(ClientId, tostring(TargetResources[0].id)),
     ModifiedProps = TargetResources[0].modifiedProperties
 | where array_length(AllowedServicePrincipalIds) == 0 or not(ServicePrincipalId in~ (AllowedServicePrincipalIds))
 | where array_length(AllowedAppDisplayNames) == 0 or not(AppDisplayName in~ (AllowedAppDisplayNames))

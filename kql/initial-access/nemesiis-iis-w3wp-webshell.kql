@@ -3,7 +3,7 @@
 // Two signals from the IIS worker process (w3wp.exe): suspicious child processes and script pages it writes.
 
 // --- 1. TUNABLE PARAMETERS ---
-let Lookback = 14d;
+let Lookback = 30d;             // Defender advanced hunting keeps 30 days; exploitation started 8 Dec 2026
 // Normal ASP.NET compilation (vbc.exe, csc.exe, cvtres.exe) is intentionally NOT listed.
 let SuspiciousChildren = dynamic([
     "msbuild.exe", "cmd.exe", "powershell.exe", "pwsh.exe",

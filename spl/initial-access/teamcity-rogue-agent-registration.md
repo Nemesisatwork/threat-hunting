@@ -31,7 +31,7 @@ query_file: teamcity-rogue-agent-registration.spl
 2. **Field Normalization:** CIM Web, IIS and Apache/nginx field names are coalesced into `full`, `client`, `method`, `status`. Server-log lines have no client field, so the first IPv4 address in the line is used.
 3. **Signals:**
    - `sig_token`: the server log says an agent registered with a **different authorization token**. This is a case-insensitive substring match.
-   - `sig_agents`: a request to `/app/agents` or any subpath (for example `/app/agents/v1/...`), with or without a scheme and host in front. The REST API `/app/rest/agents` and look-alikes such as `/app/agentsfoo` do not match.
+   - `sig_agents`: a request to `/app/agents` or any subpath (for example `/app/agents/v1/...`), with or without a scheme and host or the common context path `/teamcity` in front. The REST API `/app/rest/agents` and look-alikes such as `/app/agentsfoo` do not match.
    - `known_agent`: the client is in the `in()` list of known agent IPs or in a `cidrmatch()` subnet. No lookup file is needed.
 4. **Triage Output:** One row per host, client and finding:
    1. Agent registration with a different authorization token (possible impersonation).
@@ -40,6 +40,7 @@ query_file: teamcity-rogue-agent-registration.spl
 ### How to Adapt This Query
 - **known_agent_ips:** Replace `"10.0.0.11", "10.0.0.12"` with your agent IPs, and `10.20.30.0/24` with your agent subnets or K8s pod ranges (add one `cidrmatch()` per range). This is the main tuning knob; until it is set, every agent shows up as finding 2.
 - **Indexes and source:** Replace `index=teamcity source="*teamcity-server.log*"` and `index=web OR index=proxy` with where your logs land.
+- **Context path:** If TeamCity runs under a path other than `/` or `/teamcity`, replace `teamcity` in `sig_agents` with it. Any other prefix is not matched, because `index=web` also holds other sites.
 - **Registration only:** If your proxy logs show the registration path, narrow `sig_agents` to it to cut polling noise from unknown IPs.
 
 ## Triage & Investigation Steps

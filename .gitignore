@@ -21,3 +21,7 @@ desktop.ini
 .env
 .env.*
 scratch/
+
+# Local explainers (plain-English pages about the hunts)
+storybook/
+query-guides/

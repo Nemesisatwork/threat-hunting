@@ -42,7 +42,7 @@ let ProcLaunches = DeviceProcessEvents
 | extend OpenCodeAuto = (FileName =~ "opencode.exe" or (FileName =~ "node.exe" and ProcessCommandLine matches regex OpencodeRx))
     and ProcessCommandLine matches regex AutoRx,
     // only where the OpenCode binary or script lives: Volta/fnm keep node.exe itself under LocalAppData
-    OcPath = iff(FileName =~ "opencode.exe", FolderPath, extract(@"(?i)(\S*\bopencode\b\S*)", 1, ProcessCommandLine))
+    OcPath = iff(FileName =~ "opencode.exe", FolderPath, extract(@"(?i)(?:^|\s)(\x22[^\x22]*\bopencode\b[^\x22]*\x22|\S*\bopencode\b\S*)", 1, ProcessCommandLine))
 | extend Signal = case(
     FileName in~ (BrowserProcs) and ProcessCommandLine matches regex DebugOrExtRx
         and (ProcessCommandLine matches regex HeadlessRx or InitiatingProcessFileName in~ (ScriptHosts))
