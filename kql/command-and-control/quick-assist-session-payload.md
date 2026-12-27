@@ -36,7 +36,7 @@ query_file: quick-assist-session-payload.kql
 
    | Signal | What matches | Alone? |
    |---|---|---|
-   | `MSI from User-Writable Path` | `msiexec.exe` with an `.msi` under `Users`, `ProgramData`, `PerfLogs`, `C:\Temp` or `Windows\Temp` | Yes |
+   | `MSI from User-Writable Path` | `msiexec.exe` with an install, repair or advertise switch (`/i`, `/package`, `/a`, `/f`, `/j`) followed by an `.msi` under `Users`, `ProgramData`, `PerfLogs`, `C:\Temp` or `Windows\Temp`. Removal (`/x`, `/uninstall`) does not match | Yes |
    | `Run Key to User-Writable Path or Script` | A `Run` or `RunOnce` value pointing at such a path, at a script file, at `powershell.exe`, `pwsh.exe` or `mshta.exe`, or at those names without `.exe` when given arguments | Yes |
    | `Logon Task to User-Writable Path` | `schtasks /create` with `ONLOGON` and such a path | Yes |
    | `Domain Discovery (nltest)` | `nltest /dclist` or `/domain_trusts` | Yes |
@@ -44,7 +44,7 @@ query_file: quick-assist-session-payload.kql
 
 4. **Rule for developers:** Many developers run Python, Node, Java or Bun from their own profile. A runtime under its normal name therefore never makes a row alone. It counts only when another signal is present.
 5. **Evidence and Context:** `Evidence` lists the signals that can make a row alone, up to 100. `Context` lists ordinary runtimes and `ipconfig`, `tasklist`, `klist` and `whoami`, up to 50. The four tools are never scored. Each entry starts with its time, and both lists are sorted by it.
-6. **Triage Output:** One row per device and session. Severity follows the number of different signals: one is medium, two is high, three or more is critical. Repeats of one signal do not raise it.
+6. **Triage Output:** One row per device and session. Severity follows the number of different signals: one is medium, two is high, three or more is critical. Repeats of one signal do not raise it. `FirstSignal` and `LastSignal` cover the listed signals only, not the four context tools.
 
 ### How to Adapt This Query
 - **`ExcludedDevices`:** Add help desk and packaging devices. If your company does not use Quick Assist, leave it empty and treat every row as important.
@@ -58,7 +58,7 @@ query_file: quick-assist-session-payload.kql
 - **Other inferred parts:** `/domain_trusts`, the script file types, the PowerShell and `mshta` Run values, the OneDrive forms, the `python3.14t.exe` name of free-threaded Python, and the original file names of Python, Java and Node. Bun's comes from Microsoft's query. The `KB<numbers>` folder pattern was rebuilt from a summary of the Microsoft page, not copied from its text.
 
 ### Known gaps
-- An MSI given by a relative path, by a network share or by a web address does not match.
+- An MSI given by a relative path, by a network share, by a web address or with the `\\?\` prefix does not match. A package without the `.msi` extension (`msiexec /i C:\Users\a\b.tmp`) does not match either; whether msiexec installs it was not checked.
 - A Run value that holds only a web address or another downloader, such as `curl`, does not match. A web address alone is left out because browser web apps start that way.
 - A portable runtime under its normal name, outside a `KB` folder and with no other signal, is not reported.
 - Startup folder shortcuts, which Unit 42 also saw, are not covered. Neither are tasks created from an XML file or with PowerShell.

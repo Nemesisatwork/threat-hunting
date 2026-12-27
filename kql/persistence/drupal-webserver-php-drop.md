@@ -32,12 +32,12 @@ query_file: drupal-webserver-php-drop.kql
 3. **Labels (the number is the priority):**
    1. **High:** `sites/<site>/settings.php` or `settings.local.php` changed.
    2. **Web shell:** a PHP file under `sites/<site>/files/` outside the Twig cache.
-   3. **Review:** a PHP file anywhere else.
+   3. **Review:** a PHP file anywhere else. The folder is not checked, so this includes files outside the docroot such as `/tmp/x.php`.
 4. **Triage Output:** One row per device, label and web server account, with file paths, writer command lines, counts and first/last seen.
 
 ### How to Adapt This Query
 - **`ExcludedDevices`:** Add dev or staging servers where the web server legitimately writes PHP (for example sites that install modules through the admin UI).
-- **`Lookback`:** Keep it back to at least 18 Nov 2026.
+- **`Lookback`:** The default 30d is the most that Defender advanced hunting keeps. The attacks go back to 18 Nov 2026. When that date is more than 30 days ago, run the hunt in Sentinel with a longer `Lookback` and portal time range, if your workspace keeps the data that long. The Sentinel tables have no `Timestamp` column, so replace `Timestamp` with `TimeGenerated` there.
 - **`WebProcRx`:** Add your PHP runtime if it has another name (for example `frankenphp` or `lsphp`).
 - **Other PHP apps:** Label 3 will also show compiled caches of other PHP apps on the same server (Laravel `storage/framework/views`, Symfony `var/cache`). Add `| where not(FolderPath has "...")` lines for them.
 - **Twig cache layout:** `TwigCacheRx` excludes only the two-level `files/php/twig/<dir>/<file>.php` layout. This layout was inferred from observed Drupal caches, not from Drupal documentation. Check it against your own `files/php/twig/` and widen the regex if your Drupal version uses another layout.
@@ -47,7 +47,7 @@ query_file: drupal-webserver-php-drop.kql
 1. Check the Drupal version. Fixed: 10.6.23, 11.3.23 and 11.4.14. The first fix (10.6.22, 11.3.22, 11.4.13) is bypassed. After updating, run `drush updatedb` (or `/update.php`): the second fix ships an update hook that must run.
 2. For label 1, open `settings.php`: look for `'driver' => 'sqlite'` on a MySQL or PostgreSQL site, a new database block, or a changed `$settings['hash_salt']`. Run `drush state:get install_time`; a recent value means the site was re-installed.
 3. For labels 2 and 3, read the file. Check whether it starts with `SQLite format 3` or contains `eval`, `system`, `base64_decode` or `$_REQUEST`. Capture it before removing it.
-4. Check user 1 and other admin accounts for changes, and run TH-SPL-0006 for the installer requests and 500 bursts before the write.
+4. Check user 1 and other admin accounts for changes, and run TH-SPL-0006 for the installer requests and 5xx bursts before the write.
 5. Treat a confirmed hit as full compromise: restore from a known-good backup and rotate database credentials, `hash_salt` and admin passwords.
 
 ## Known False Positives

@@ -10,17 +10,19 @@
 | eval user=coalesce(User, Account_Name, SubjectUserName)
 
 ``` --- 3. INTERNAL PKI ALLOWLIST (Suppress ONLY when every URL host is internal; edit the host regex below) --- ```
-| rex field=cmd max_match=0 "(?i)(?:https?|ftp)://(?:[^/@\s]*@)?(?<url_host>[^/:@\s\"']+)"
+| eval url_text=replace(cmd, "\"", "")
+| rex field=url_text max_match=0 "(?i)(?:https?|ftp)://(?:[^/?#\\\\\s]*@)?(?<url_host>[^/:@?#\\\\\s\"']+)"
 | eval external_hosts=mvfilter(NOT match(url_host, "(?i)^(internal-ca\.corp\.local)$"))
 | eval internal_only=if(isnotnull(url_host) AND isnull(external_hosts), 1, 0)
 | where internal_only=0
 
-``` --- 4. BEHAVIORAL CLASSIFICATION (Flags may start with '-' or '/', e.g. -urlcache or /urlcache) --- ```
-| where match(cmd, "(?i)(?:^|[\s\"'])[-/](urlcache|verifyctl|split|decode|decodehex|encode)\b|https?://|ftp://")
+``` --- 4. BEHAVIORAL CLASSIFICATION (Flags may start with '-' or '/', e.g. -urlcache or /urlcache; sig_text holds the command with and without its double quotes, so -dec""ode counts) --- ```
+| eval sig_text=cmd . " " . url_text
+| where match(sig_text, "(?i)(?:^|[\s\"'])[-/](urlcache|verifyctl|split|decode|decodehex|encode)\b|https?://|ftp://")
 | eval abuse_type=case(
-    match(cmd, "(?i)https?://|ftp://|(?:^|[\s\"'])[-/](urlcache|verifyctl)\b"), "Remote Download",
-    match(cmd, "(?i)(?:^|[\s\"'])[-/](decode|decodehex)\b"), "Payload Decode",
-    match(cmd, "(?i)(?:^|[\s\"'])[-/]encode\b"), "Data Staging / Encode",
+    match(sig_text, "(?i)https?://|ftp://|(?:^|[\s\"'])[-/](urlcache|verifyctl)\b"), "Remote Download",
+    match(sig_text, "(?i)(?:^|[\s\"'])[-/](decode|decodehex)\b"), "Payload Decode",
+    match(sig_text, "(?i)(?:^|[\s\"'])[-/]encode\b"), "Data Staging / Encode",
     true(), "Other"
 )
 

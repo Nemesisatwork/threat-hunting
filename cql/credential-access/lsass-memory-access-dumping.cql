@@ -8,15 +8,17 @@
 | event_platform=Win
 
 // --- 2. TARGET BINARIES & ENVIRONMENT EXCLUSIONS (Customize allowlists here) ---
-| ImageFileName=/\\(rundll32|procdump(64)?|sqldumper|createdump|mimikatz|nanodump[^\\]*|pypykatz|powershell|pwsh)\.exe$/i
+| ImageFileName=/\\(rundll32|procdump(64a?)?|sqldumper|createdump|mimikatz|nanodump[^\\]*|pypykatz|powershell|pwsh)\.exe$/i
 | !in(field="UserName", values=["authorized_ir_admin"])
 
 // --- 3. MODULAR BEHAVIOR INDICATORS (first match wins) ---
 | case {
-    CommandLine=/comsvcs(\.dll)?.*(MiniDump|#0*24\b)/i | DumpMethod := "comsvcs.dll MiniDump (name or #24 ordinal)";
-    CommandLine=/lsass/i AND CommandLine=/(\s-(ma|mp)\b|MiniDump|Out-Minidump|sekurlsa)/i | DumpMethod := "Explicit LSASS Dump Flag";
+    CommandLine=/comsvcs(\.dll)?.*(MiniDump|#\+?0*24\b)/i | DumpMethod := "comsvcs.dll MiniDump (name or #24 ordinal)";
+    CommandLine=/lsass/i AND CommandLine=/([\s\x22'][-\/](ma|mp)\b|MiniDump|Out-Minidump|sekurlsa)/i | DumpMethod := "Explicit LSASS Dump Flag";
     ImageFileName=/\\(mimikatz|nanodump[^\\]*|pypykatz)\.exe$/i | DumpMethod := "Known Credential Dumper Binary";
     ImageFileName=/\\sqldumper\.exe$/i AND CommandLine=/0x01100/i | DumpMethod := "SQLDumper Full Memory Dump";
+    CommandLine=/sekurlsa::\w/i | DumpMethod := "Mimikatz sekurlsa Command";
+    ImageFileName=/\\createdump\.exe$/i AND CommandLine=/lsass/i | DumpMethod := "createdump of LSASS";
 }
 | DumpMethod=*
 
@@ -27,4 +29,4 @@
     max(@timestamp, as=LastSeen),
     collect([ParentBaseFileName, ImageFileName, CommandLine, SHA256HashData])
 ])
-| sort(LastSeen, order=desc)
+| sort(LastSeen, order=desc, limit=20000)

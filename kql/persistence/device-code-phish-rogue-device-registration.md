@@ -32,7 +32,7 @@ query_file: device-code-phish-rogue-device-registration.kql
 1. **Tunable Parameters / Scope & Exclusions:** `Lookback` (7d), `CorrelationWindow` (24h after each device-code sign-in), `AllowedUsers` and `AllowedDeviceCodeApps` (empty by default), `ScriptedUaRx`, `RogueNameRx`, `RogueOsBuilds` and the four device audit operations in `DeviceOps`.
 2. **Normalization & Behavioral Indicators:**
    - Every sign-in with `AuthenticationProtocol == "deviceCode"` in either sign-in table, successful or not (the first one often fails with `AADSTS50199`).
-   - Sign-ins by the same user whose `UserAgent` is a scripted client or headless browser (`ScriptedUA`).
+   - Sign-ins by the same user whose `UserAgent` is a scripted client or headless browser (`ScriptedUA`). Device-code sign-ins are left out here, so one sign-in or its retry cannot count as its own follow-up.
    - Device registrations (`Add device` from Core Directory, `Register device` from the Device Registration Service), stitched by `CorrelationId` to the `Add registered owner/users to device` events that carry the user's UPN. Microsoft does not document which `TargetResources` entry holds that UPN, so every entry is searched for a `userPrincipalName`. A registration is `RogueDevice` when the name matches `MH-` + 16 hex, `DESKTOP-` + 8 characters (Windows itself uses 7; `DESKTOP-` + 6 is a valid hostname, so that ROADtools variant only counts through its OS build), `Device-` + 8 hex or `GraphSpy-Device`, or the OS build is exactly one of the tool defaults; otherwise `DeviceReg`.
    - Follow-ups are joined to the device-code sign-in by user and must start within `CorrelationWindow`.
 3. **Triage Output:** One row per user with `Severity` (`critical` for a rogue registration, else `high`), `Signal`, device-code time and first follow-up, device names/builds or user agents (`Details`), the device-code apps and result codes, the device-code IPs, and `NewIPs` (scripted sign-in IPs that the device-code sign-in did not use).
@@ -44,6 +44,10 @@ query_file: device-code-phish-rogue-device-registration.kql
 - Add new tool-default names to `RogueNameRx` and builds to `RogueOsBuilds` as they appear.
 - To hunt rogue devices without a device-code sign-in (token from another phishing kit), run only the `Registrations` block and filter `Kind == "RogueDevice"`.
 
+### Known gaps
+- A device-code sign-in made by a scripted client, with no other scripted sign-in or device registration after it, is not reported. A second device-code sign-in does not count.
+- `mv-apply` may drop an audit event whose first target has an empty `modifiedProperties` list. If the event that carries the user is dropped, the registration is missed. This was not checked on live data.
+
 ## Triage & Investigation Steps
 1. Open the device in Entra ID (Devices > All devices): owner, join type, registration time, OS build, and whether it has hardware identifiers. A tool-default name and build with no hardware IDs is a rogue device.
 2. Check the device-code sign-in: app (Microsoft Authentication Broker is the Huntress pattern), `ResultType` 50199 on the first attempt, IP and country versus the user's usual locations.
@@ -54,7 +58,8 @@ query_file: device-code-phish-rogue-device-registration.kql
 ## Known False Positives
 - Admins and developers using device code for CLI tools (`az login --use-device-code`, PowerShell modules) followed by scripted token refreshes: add them to `AllowedUsers`.
 - Teams Rooms, shared kiosks and conference devices that sign in with device code: allowlist the room accounts.
-- A user who joins a genuine new PC the same day as a device-code sign-in shows as `Device Registration after Device Code` (high). Autopilot/Intune joins with a real name and a full current build (for example `10.0.26100.2605`) never reach `critical`.
+- A user who joins a genuine new PC the same day as a device-code sign-in shows as `Device Registration after Device Code` (high). Autopilot/Intune joins with a real name and a full current build (for example `10.0.26100.2605`) stay at `high`, unless the name fits a tool pattern.
+- A name typed by hand with exactly 8 letters or digits after `DESKTOP-`, such as `DESKTOP-KITCHEN1`, looks the same as a ROADtools name and shows as `critical`. It is 16 characters long, one more than a NetBIOS name allows, so it should be rare. Check the OS build and hardware IDs before you act.
 - Internal automation or admin CLIs using `python-requests`, `urllib`, `aiohttp`, Go, `curl`, `wget`, `okhttp`, `node`, `axios`, Bun, Deno, PHP `GuzzleHttp`, Java (`Java/`, `Java-http-client`, `Apache-HttpClient`), Perl `libwww-perl`, `PostmanRuntime` or PowerShell `Invoke-RestMethod` (`WindowsPowerShell/` UA) for a user account that also used device code in the window.
 
 ## Indicators (dated 2026-12, from Huntress; not used by the query)

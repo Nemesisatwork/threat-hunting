@@ -6,12 +6,11 @@
 #event_simpleName=ProcessRollup2
 | event_platform=/^(Win|Lin)$/i
 | CommandLine=/\s(copy|copyto|sync|bisync|rsync|move|moveto|cp|mv|backup|create|rcat|mount)\s|mega/i
-// --- 2. ENVIRONMENT EXCLUSIONS (Customize: sanctioned backup hosts, rclone remote names and config files) ---
+// --- 2. ENVIRONMENT EXCLUSIONS (Customize: sanctioned backup hosts, full rclone config paths in admin-only folders) ---
 | !in(field="ComputerName", values=["backup_server_example"])
-// A sanctioned remote counts only as the destination (last positional argument); the approved config is ignored with a connection-string remote
-| CommandLine!=/(\s[\x22'](corp-backup|approved-remote):[^\x22'\r\n]*[\x22']|[\s\x22'](corp-backup|approved-remote)[\x22']?:\S*)(\s+-\S+(\s+([\x22'][^\x22'\r\n]*[\x22']|[^-\s]\S*))?)*\s*$/i
+// The approved config is ignored with a connection-string remote
 | case {
-    CommandLine!=/--config[=\s]+([\x22'][^\x22'\r\n]*|[^\s\x22']*)approved-rclone\.conf/i;
+    CommandLine!=/--config[=\s]+[\x22']?(C:\\Program Files\\rclone\\|\/etc\/rclone\/)approved-rclone\.conf([\x22'\s]|$)/i;
     CommandLine=/\s[\x22']?:[A-Za-z]\w*[,:]/i;
 }
 // CI agents (Customize): aws/gsutil/azcopy whose parent or grandparent is one of these are dropped below
@@ -57,6 +56,14 @@
     CiParent="false" | S3Down="false" | CommandLine=/\ss3\s+(-\S+(\s+[^-\s]\S*)?\s+)*(cp|sync|mv)\s.*s3:\/\//i | Tool := "AWS CLI";
     CiParent="false" | CommandLine=/gsutil[^|;&]*\s(cp|rsync|mv)\s[^|;&]*gs:\/\//i | CommandLine!=/\s(cp|rsync|mv)\s+(-[xLzjsa]\s+\S+\s+|-[^I\s]\S*\s+)*[\x22']?gs:\/\// | Tool := "gsutil";
 }
+// Sanctioned remotes (Customize): dropped only for rclone, renamed or not, and only as the destination (last positional argument).
+// For restic or megatools the last word is just one more path (their 'copy' from a staging folder is labelled rclone above).
+// The word before the destination must be a path, --flag=value or a flag that takes no value, so '--log-file corp-backup:x' is not a destination
+| case {
+    Tool!=/^rclone$/;
+    CommandLine=/\s(-r|--repo)(\s+|=)?[\x22']?(sftp|rest|s3|b2|azure|gs|rclone|swift):|megatools(\.exe)?[\x22']?\s+(put|copy)\s/i;
+    CommandLine!=/\s([\x22'][^-\x22'\r\n][^\x22'\r\n]*[\x22']|[^-\s\x22']\S*|-[cnPquv]+|--((delete|ignore|no)-[\w-]+|checksum|create-empty-src-dirs|dry-run|fast-list|progress|quiet|size-only|update|verbose)|--[\w-]+=([\x22'][^\x22'\r\n]*[\x22']|[^\s\x22']+))\s+([\x22'](corp-backup|approved-remote):[^\x22'\r\n]*[\x22']|[\x22']?(corp-backup|approved-remote)[\x22']?:\S*)(\s+-\S+(\s+([\x22'][^\x22'\r\n]*[\x22']|[^-\s]\S*))?)*\s*$/i;
+}
 // Shells, interpreters and launchers start the real tool with its full command line: not a renamed binary
 | case {
     ImageFileName=/[\\\/](cmd|powershell|pwsh|(ba|da|z|k)?sh|ssh|su|runuser|setsid|systemd-run|xargs|stdbuf|python\d*|sudo|doas|env|nice|ionice|timeout|nohup|flock|docker|podman|schtasks)(\.exe)?$/i | Wrapper := "true";
@@ -70,4 +77,4 @@
 }
 // --- 4. AGGREGATION & TRIAGE OUTPUT ---
 | groupBy([ComputerName, UserName, Signal], function=[count(as=ExecCount), min(@timestamp, as=FirstSeen), max(@timestamp, as=LastSeen), collect([ParentBaseFileName, GrandParentBaseFileName, ImageFileName, CommandLine], limit=10)])
-| sort(ExecCount, order=desc)
+| sort(ExecCount, order=desc, limit=20000)

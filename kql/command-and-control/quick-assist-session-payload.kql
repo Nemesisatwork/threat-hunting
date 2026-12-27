@@ -9,7 +9,7 @@ let ExcludedDevices = dynamic([]);      // help desk or packaging devices, by De
 let RuntimeNames = dynamic(["bun.exe", "python.exe", "pythonw.exe", "java.exe", "javaw.exe", "node.exe"]);
 let ContextTools = dynamic(["ipconfig.exe", "tasklist.exe", "klist.exe", "whoami.exe"]);  // shown, never scored
 let UserPathRx = @"(?i)(^|:|volume\d+|\\windows)\\(users|programdata|perflogs|temp)\\|%(localappdata|appdata|userprofile|temp|tmp|programdata|public)%|\$env:(localappdata|appdata|userprofile|temp|tmp|programdata|public)\b";
-let MsiRx = @"(?i)(:|\\windows)\\(users|programdata|perflogs|temp)\\[^\x22/]*\.msi([\s\x22']|$)";
+let MsiRx = @"(?i)[/-](i|package|a|f[a-z]*|j[mu]?)[\s\x22']*[a-z]:(\\windows)?\\(users|programdata|perflogs|temp)\\[^\x22/]*\.msi([\s\x22']|$)";  // install, repair or advertise switch right before the path; removal (/x) is not a payload
 let NltestRx = @"(?i)\bnltest(\.exe)?\x22?\s.*[/-](dclist|domain_trusts)";
 let TaskRx = @"(?i)\bschtasks(\.exe)?\x22?\s.*[/-]create\b";
 let RuntimeFileRx = @"(?i)^(bunx?|pythonw?[\d.]*t?|javaw?|node)\.exe$";      // normal names; anything else with a runtime's OriginalFileName is a renamed copy
@@ -56,8 +56,8 @@ union ProcessSignals, RunKeySignals
 | join kind=inner Sessions on DeviceId
 | where Timestamp between (QaTime .. (QaTime + SessionWindow))
 | summarize
-    FirstSignal = min(Timestamp),
-    LastSignal = max(Timestamp),
+    FirstSignal = minif(Timestamp, Kind != "Context"),
+    LastSignal = maxif(Timestamp, Kind != "Context"),
     Signals = make_set_if(Kind, Kind != "Context"),
     Evidence = array_sort_asc(make_set_if(Detail, Alone, 100)),
     Context = array_sort_asc(make_set_if(Detail, not(Alone), 50)),

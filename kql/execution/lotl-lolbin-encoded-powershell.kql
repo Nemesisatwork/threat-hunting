@@ -12,7 +12,7 @@ let SuspiciousParents = dynamic([
 let DownloadKeywords = dynamic([
     "downloadstring", "downloadfile", "invoke-webrequest",
     "invoke-restmethod", "net.webclient", "frombase64string",
-    "iex(", "iex "
+    "iex"
 ]);
 let AllowedDevices = dynamic([]);        // e.g., ["TEST-LAB-01"]
 let AllowedAccounts = dynamic([]);       // e.g., ["svc_automation"]
@@ -31,8 +31,11 @@ DeviceProcessEvents
     CmdLower = tolower(ProcessCommandLine),
     ParentLower = tolower(InitiatingProcessFileName)
 | extend
-    HasEncodedFlag = CmdLower matches regex @"(?i)(?:^|\s)[-/](?:e|ec|en|enc|enco|encod|encodedcommand)\s+[A-Za-z0-9+/=]{16,}",
-    HasHiddenWindow = CmdLower matches regex @"(?i)(?:^|\s)[-/]w(?:indowstyle)?\s+hid(?:den)?\b",
+    // PowerShell also accepts en dash, em dash and horizontal bar as the switch prefix
+    HasEncodedFlag = CmdLower matches regex @"(?i)(?:^|\s)[-–—―/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc[a-z]*)\s+[\\\x22']*[A-Za-z0-9+/=]{16,}(?:\\?[\x22']|[\s;,|&)}<>]|$)",
+    // The value 1 (= Hidden) counts only among PowerShell's own leading switches, not in a script's arguments
+    HasHiddenWindow = CmdLower matches regex @"(?i)(?:^|\s)[-–—―/]w(?:i|in|ind\w*)?\s+[\\\x22']*h(?:i|id|idd|idde|idden)?(?:[^:.\w]|$)"
+        or CmdLower matches regex @"(?i)^\s*(?:\x22[^\x22]*\x22|\S+)(?:\s+[-–—―/](?:no[a-z]+|sta|mta|(?:ep|ex[a-z]*|v[a-z]*)\s+\S+))*\s+[-–—―/]w(?:i|in|ind\w*)?\s+1\b",
     HasDownloadCradle = CmdLower has_any (DownloadKeywords),
     HasSuspiciousParent = ParentLower in (SuspiciousParents)
 | where HasEncodedFlag

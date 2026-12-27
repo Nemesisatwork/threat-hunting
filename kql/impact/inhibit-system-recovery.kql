@@ -23,8 +23,8 @@ DeviceProcessEvents
     ProcessCommandLine matches regex @"(?i)wbadmin(\.exe)?\x22?\s.*delete\s+(catalog|systemstatebackup|backup)\b|remove-wb(catalog|backupset)", "Backup Deletion (wbadmin)",
     "")
 | where isnotempty(Signal)
-// keepVersions:N / -KeepVersions N (N >= 1) and -deleteOldest are retention jobs that prune only older backups; keepVersions:0 and delete catalog still match
-| where not(Signal == "Backup Deletion (wbadmin)" and ProcessCommandLine matches regex @"(?i)-keepversions(:|\s+)[1-9]|-deleteoldest\b")
+// keepVersions:N / -KeepVersions N (N >= 1) and -deleteOldest are retention jobs that prune only older backups; keepVersions:0 and any catalog deletion in the line still match
+| where not(Signal == "Backup Deletion (wbadmin)" and ProcessCommandLine matches regex @"(?i)-keepversions(:|\s+)[1-9]|-deleteoldest\b" and not(ProcessCommandLine matches regex @"(?i)\bdelete\s+catalog\b|remove-wbcatalog"))
 
 // --- 4. TRIAGE OUTPUT (severity rises when several recovery features are destroyed together) ---
 | summarize

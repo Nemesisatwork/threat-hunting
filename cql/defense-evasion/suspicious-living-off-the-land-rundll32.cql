@@ -11,15 +11,16 @@
 | CommandLine!=/\\ApprovedEnterpriseTool\\.+\.dll/i
 
 // --- 3. MODULAR BEHAVIOR INDICATORS ---
+// Forward slashes count only before the first comma (the DLL path), because apps open local pages as file:///C:/Users/...
 | case {
-    CommandLine=/(javascript:|vbscript:|mshtml,RunHTMLApplication)/i | Indicator := "Script Protocol / MSHTML Handler";
+    CommandLine=/(javascript:|vbscript:|RunHTMLApplication)/i | Indicator := "Script Protocol / MSHTML Handler";
     CommandLine=/(\\\\|https?:\/\/)/i | Indicator := "Remote UNC or HTTP Path";
-    CommandLine=/(\\Users\\Public\\|\\AppData\\|\\ProgramData\\|\\Windows\\Temp\\|\\Temp\\)/i | Indicator := "Execution from User-Writable Path";
-    CommandLine=/#\d+\s*$/ | Indicator := "Ordinal-Only Export Execution";
+    CommandLine=/\\(Users\\Public|AppData|ProgramData|Temp)\\|^[^,]*[\\\/](Users[\\\/]Public|AppData|ProgramData|Temp)[\\\/]/i | Indicator := "Execution from User-Writable Path";
+    CommandLine=/(^[^,]*,|\.dll)[\s,\x22']*#\d+\b|#\d+\s*$/i | Indicator := "Ordinal-Only Export Execution";
     ParentBaseFileName=/^(winword|excel|powerpnt|outlook|mshta|wscript|cscript)\.exe$/i | Indicator := "Suspicious Parent Process";
 }
 | Indicator=*
 
 // --- 4. TRIAGE OUTPUT ---
 | table([@timestamp, ComputerName, UserName, ParentBaseFileName, Indicator, CommandLine, TargetProcessId, aid], limit=500)
-| sort(@timestamp, order=desc)
+| sort(@timestamp, order=desc, limit=500)

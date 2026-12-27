@@ -31,7 +31,7 @@ query_file: inhibit-system-recovery.kql
    - `Shadow Copy Deletion`: `delete shadows` (vssadmin, diskshadow), `vssadmin delete shadowstorage`, `wmic ... shadowcopy ... delete`, `Win32_ShadowCopy` with `.Delete(`, `ForEach-Object Delete` (`% Delete`), `Remove-CimInstance`/`Remove-WmiObject` (`rcim`/`rwmi`).
    - `Shadow Storage Shrunk (bytes/KB/MB)`: `vssadmin resize shadowstorage` with a `/maxsize=` below 1 GB in bytes (no unit, up to 9 digits), KB (up to 6 digits) or MB (up to 3 digits).
    - `Boot Recovery Disabled`: `bcdedit ... /set` or `-set` (also `bcdedit/set` with no space) `... recoveryenabled no|off|false|0` (quoted or not) or `bootstatuspolicy ignoreallfailures|ignorebootfailures`.
-   - `Backup Deletion (wbadmin)`: `wbadmin delete catalog|systemstatebackup|backup`, or PowerShell `Remove-WBCatalog`/`Remove-WBBackupSet`. A line with `-keepVersions:N` or `Remove-WBBackupSet -KeepVersions N` (N of 1 or more) or `-deleteOldest` is dropped after labelling: it is a retention job that keeps the newest backups. `-keepVersions:0` still matches.
+   - `Backup Deletion (wbadmin)`: `wbadmin delete catalog|systemstatebackup|backup`, or PowerShell `Remove-WBCatalog`/`Remove-WBBackupSet`. A line with `-keepVersions:N` or `Remove-WBBackupSet -KeepVersions N` (N of 1 or more) or `-deleteOldest` is dropped after labelling: it is a retention job that keeps the newest backups. `-keepVersions:0` still matches, and so does a line that also deletes the catalog (`wbadmin delete catalog` or `Remove-WBCatalog`).
 3. **Triage Output:** One row per device per `BurstWindow` with labels, commands, parent processes, accounts and counts. `Severity` is `critical` when two or more different labels occur in the same window (for example shadow copy deletion plus `bcdedit`), otherwise `high`.
 
 ### How to Adapt This Query
@@ -39,7 +39,7 @@ query_file: inhibit-system-recovery.kql
 - **`ExcludedParents`:** The defaults (`veeamagent.exe`, `veeam.backup.service.exe`, `cvd.exe`) are examples, not verified product binaries. Check which process launches `vssadmin`/`wmic` in your Veeam, Commvault or other backup deployment and replace them. Do not add `cmd.exe` or `powershell.exe` here.
 - **`BurstWindow`:** `bin()` uses fixed clock buckets, so two actions minutes apart can straddle a boundary; widen to 2h-4h for fewer splits.
 - **`RecoveryProcs`:** The `cmd`/`powershell` wrappers give a second row for the same action (wrapper and tool). Remove them if that is noisy, at the cost of losing PowerShell `Win32_ShadowCopy` deletion.
-- **Known gaps:** `diskshadow /s script.txt` hides the `delete shadows` verb in a script file; encoded PowerShell (`-enc`) hides everything (see TH-KQL-0001); deletion through the VSS API from a custom binary starts no tool at all.
+- **Known gaps:** a PowerShell line that chains a retention `Remove-WBBackupSet -KeepVersions N` with a second `Remove-WBBackupSet` that keeps nothing is dropped as a retention job; `diskshadow /s script.txt` hides the `delete shadows` verb in a script file; encoded PowerShell (`-enc`) hides everything (see TH-KQL-0001); deletion through the VSS API from a custom binary starts no tool at all.
 
 ## Triage & Investigation Steps
 1. Any `critical` row is a likely pre-encryption step: isolate the device and check other devices for the same `Commands` in the same hour.

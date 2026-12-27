@@ -30,13 +30,19 @@ query_file: lotl-certutil-web-download.spl
 ## Query Logic
 1. **Tunable Scope & Exclusions:** Searches both Sysmon (`EventCode=1`) and Windows Security (`EventCode=4688`) for `certutil.exe`.
 2. **Field Normalization:** Uses `coalesce()` so the query works regardless of whether your logs use Sysmon or Windows Security field names.
-3. **Internal PKI Allowlist:** Extracts every URL host from the command line and suppresses the event only when *all* hosts are on your internal list. Adding an internal hostname as an extra argument cannot hide an external download.
-4. **Behavioral Classification:** Matches flags written with either `-` or `/` (for example `-urlcache` and `/urlcache`) and labels each event as `Remote Download`, `Payload Decode`, or `Data Staging / Encode`.
+3. **Internal PKI Allowlist:** Extracts every URL host from the command line and suppresses the event only when *all* hosts are on your internal list. Adding an internal hostname as an extra argument, or after `?`, `#` or `\` in the URL, cannot hide an external download. Double quotes are removed before the hosts are read, because Windows drops them too (`http://internal-ca.corp.local"".evil.com`). When a URL has several `@` signs, the text after the last one is taken as the host. How certutil itself reads such a URL was not checked.
+4. **Behavioral Classification:** Matches flags written with either `-` or `/` (for example `-urlcache` and `/urlcache`) and labels each event as `Remote Download`, `Payload Decode`, or `Data Staging / Encode`. The tests read the command line both as logged and without its double quotes, so `-dec""ode` and `h""ttp://` count too.
 5. **Aggregation & Triage Output:** Groups results by host, user, and abuse type with full parent processes and command lines. If both Sysmon and 4688 are indexed, `exec_count` double-counts the same execution.
 
 ### How to Adapt This Query
 - **Match your Splunk indices:** Update `(index=sysmon OR index=wineventlog)` to your environment's index names (or swap to `| tstats` against the `Endpoint.Processes` CIM data model for large environments). Set the time range with the time picker.
 - **Allowlist internal PKI:** Update the host regex `^(internal-ca\.corp\.local)$` in the `external_hosts` line to your internal Certificate Authority hostnames (use `|` to list several).
+
+### Known gaps
+How certutil reads these forms was not checked:
+- A single quote ends the host name, so `http://internal-ca.corp.local'.evil.com/a` is read as internal and dropped.
+- `http:\\evil.com/a` is not read as a web address. Next to an internal address it is dropped.
+- A switch that starts with an en dash (`–decode`) is not matched.
 
 ## Triage & Investigation Steps
 1. Read the full `command_lines` and `parent_processes` values—`certutil.exe` launched by `cmd.exe`, `powershell.exe`, or an Office app is a major red flag.

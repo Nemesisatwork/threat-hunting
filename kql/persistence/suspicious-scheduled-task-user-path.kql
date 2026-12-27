@@ -8,6 +8,7 @@
 
 // --- 1. Tuning & Environment Parameters ---
 let LookbackWindow = 7d;
+// "env:temp" without the $ covers both $env:temp and ${env:temp}
 let SuspiciousPaths = dynamic([
     "\\users\\",
     "\\appdata\\",
@@ -15,7 +16,22 @@ let SuspiciousPaths = dynamic([
     "\\programdata\\",
     "\\public\\",
     "\\downloads\\",
-    "\\perflogs\\"
+    "\\perflogs\\",
+    "env:temp",
+    "env:tmp",
+    "env:appdata",
+    "env:localappdata",
+    "env:programdata",
+    "env:public",
+    "env:userprofile",
+    "$home",
+    "%temp%",
+    "%tmp%",
+    "%appdata%",
+    "%localappdata%",
+    "%programdata%",
+    "%public%",
+    "%userprofile%"
 ]);
 let SuspiciousBinaries = dynamic([
     "powershell",
@@ -41,17 +57,28 @@ let ExcludedParents = dynamic([
     "ccmexec.exe",
     "intunemanagementextension.exe"
 ]);
-let ExcludedCmdPatterns = dynamic([
-    "GoogleUpdateTask",
-    "MicrosoftEdgeUpdateTask",
-    "OneDrive Standalone Update"
+// Per-user updater binaries, not task names: a borrowed task name must not hide a payload
+let ExcludedUpdaterPaths = dynamic([
+    "\\AppData\\Local\\Google\\Update\\GoogleUpdate.exe",
+    "\\AppData\\Local\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdate.exe",
+    "\\AppData\\Local\\Microsoft\\OneDrive\\OneDriveStandaloneUpdater.exe"
 ]);
+// The same folders on a drive with forward slashes (C:/Users/...), not the folders of a web address
+let SlashPathRx = @"(?i)\b[a-z]:[^\s:\x22']*[\\/](users|appdata|temp|programdata|public|downloads|perflogs)[\\/]";
+let ImageTokenRx = @"^\s*(\x22[^\x22]*\x22|\S+)"; // the program itself, so powershell.exe is not its own LOLBin hit
+// cmd with a /c, /k, /q or /r switch, also after other switches (/d, /s, /v:on) or without a space; the bare word would also match .cmd scripts
+let CmdRx = @"(?i)[\s\\\x22']cmd[\\\x22']*\s*(-A\w*\s+)?[\\\x22']*(/[adefstuv](:\w+)?\s*)*/[ckqr]\b";
+// /ru "" also means SYSTEM; S-1-5-18 is its SID
+let ElevatedRx = @"(?i)[/-]ru\s+\x22\x22(\s|$)|([/-]ru|-User(Id)?)\s+[\\\x22']*(nt authority\\)?(system|s-1-5-18)\b|([/-]rl|-RunLevel)\s+[\\\x22']*highest\b|HighestAvailable";
 
 // --- 2. Core Hunt Logic ---
 DeviceProcessEvents
 | where Timestamp >= ago(LookbackWindow)
 | where (
-    (FileName =~ "schtasks.exe" and ProcessCommandLine has_any ("/create", "-create"))
+    (FileName =~ "schtasks.exe" and (
+        ProcessCommandLine has_any ("/create", "-create")
+        or (ProcessCommandLine has_any ("/change", "-change") and ProcessCommandLine has_any ("/tr", "-tr"))
+    ))
     or (
         FileName in~ ("powershell.exe", "pwsh.exe")
         and ProcessCommandLine has_any ("Register-ScheduledTask", "New-ScheduledTaskAction", "Set-ScheduledTask")
@@ -59,11 +86,13 @@ DeviceProcessEvents
 )
 | where not(InitiatingProcessFileName in~ (ExcludedParents))
 | where not(strcat(InitiatingProcessAccountDomain, "\\", InitiatingProcessAccountName) in~ (ExcludedAccounts))
-| where not(ProcessCommandLine has_any (ExcludedCmdPatterns))
+| where not(ProcessCommandLine has_any (ExcludedUpdaterPaths))
 | extend
-    MatchesUserPath = ProcessCommandLine has_any (SuspiciousPaths),
-    MatchesLOLBin = ProcessCommandLine has_any (SuspiciousBinaries),
-    RunsAsSystem = ProcessCommandLine has_any ("/ru system", "/ru \"nt authority\\system\"", "-User \"SYSTEM\"", "HighestAvailable")
+    MatchesUserPath = ProcessCommandLine has_any (SuspiciousPaths)
+        or ProcessCommandLine matches regex SlashPathRx,
+    MatchesLOLBin = replace_regex(ProcessCommandLine, ImageTokenRx, "") has_any (SuspiciousBinaries)
+        or ProcessCommandLine matches regex CmdRx,
+    RunsAsSystem = ProcessCommandLine matches regex ElevatedRx
 | where MatchesUserPath or MatchesLOLBin
 | extend SignalScore = iff(MatchesUserPath, 2, 0) + iff(MatchesLOLBin, 2, 0) + iff(RunsAsSystem, 2, 0)
 

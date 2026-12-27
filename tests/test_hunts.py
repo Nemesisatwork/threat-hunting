@@ -7,9 +7,9 @@ SPL = (ROOT / "spl/execution/lotl-certutil-web-download.spl").read_text()
 
 
 def url_hosts(cmd):
-    line = next(l for l in SPL.splitlines() if "rex field=cmd" in l)
+    line = next(l for l in SPL.splitlines() if "rex field=url_text" in l)
     pat = re.search(r'max_match=0 "(.*)"\s*$', line).group(1).replace('\\"', '"')
-    return re.findall(pat.replace("(?<url_host>", "(?P<url_host>"), cmd)
+    return re.findall(pat.replace("(?<url_host>", "(?P<url_host>"), cmd.replace('"', ""))
 
 
 def test_plain_url():

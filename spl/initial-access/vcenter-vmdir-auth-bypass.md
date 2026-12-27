@@ -52,7 +52,7 @@ query_file: vcenter-vmdir-auth-bypass.spl
    - `sig_ssh`: `PUT /rest/appliance/access/ssh` turns SSH on or off. A `GET` only reads it and is not matched.
    - `sig_vcadmin` / `sig_urllib`: those exact user agents on `/api/session`, `/rest/com/vmware/cis/session` or `/sdk`. `vcadmin` is specific to the reported toolkit; `Python-urllib/3.10` is ordinary Python, so it ranks lowest.
    - Rows are filtered first. Failures sort before writes in the same second, and `streamstats` carries the latest failure forward per vCenter and client. Rows with no client address are never correlated.
-3. **Triage Output:** One row per vCenter, client and finding, with first and last seen, the last failed bind, and the matching lines. `last_failed_bind` is the latest failure from that client at any earlier time in the search, so compare the times on rows that are not a chain. Priority 1 comes first. A failed bind on its own is not reported.
+3. **Triage Output:** One row per vCenter, client and finding, with first and last seen, the last failed bind, and the matching lines. On TCP 2012 rows `host` is the firewall that sent the log, and the vCenter address is in `details`. `last_failed_bind` is the latest failure from that client at any earlier time in the search, so compare the times on rows that are not a chain. Priority 1 comes first. A failed bind on its own is not reported.
 
 ### How to Adapt This Query
 - `index=vcenter` / `index=firewall`: set these to your indexes.

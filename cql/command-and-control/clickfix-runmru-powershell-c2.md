@@ -27,9 +27,9 @@ In ClickFix and similar fake-CAPTCHA or troubleshooting social-engineering campa
 - **Prerequisites:** Falcon sensor on Windows endpoints with process-creation telemetry (including full `CommandLine`) ingested into LogScale.
 
 ## Query Logic
-1. **Tuning & Environment Parameters:** Scopes to shells and script interpreters (`powershell`, `pwsh`, `mshta`, `cmd`, `wscript`, `cscript`, `curl`, `conhost`) whose parent is `explorer.exe` (the Run dialog) or `cmd.exe`, and drops service/build accounts and known package-manager command lines.
-2. **Core Hunt Logic:** Keeps command lines with remote-fetch, hidden-window or encoded-command primitives, then a `case` block (first match wins) labels each as `Remote Script Fetch`, `Encoded Command`, `Hidden Shell Execution` or `Suspicious Explorer-Spawned Network Command`.
-3. **Triage Output:** Groups by host, user, parent, image and signal with execution count, first/last seen and up to five sample command lines.
+1. **Tuning & Environment Parameters:** Scopes to shells and script interpreters (`powershell`, `pwsh`, `mshta`, `cmd`, `wscript`, `cscript`, `curl`, `conhost`) whose parent is `explorer.exe` (the Run dialog) or `cmd.exe`, and drops service/build accounts and known package-manager command lines. A package name after a `#` does not count, because PowerShell treats that text as a comment.
+2. **Core Hunt Logic:** Keeps command lines with remote-fetch, hidden-window or encoded-command primitives, including the short forms of the switches (`-win hidden`, `-ec`, `-en`), the slash prefix (`/w hidden`, `/enc`), the en dash, em dash and horizontal bar that PowerShell also accepts as a prefix, and quoted values, then a `case` block (first match wins) labels each as `Remote Script Fetch`, `Encoded Command`, `Hidden Shell Execution` or `Suspicious Explorer-Spawned Network Command`.
+3. **Triage Output:** Groups by host, user, parent, image and signal with execution count, first/last seen and up to five sample command lines. The sort keeps up to 20,000 rows, because the default of 200 would cut off users who ran the command only once.
 
 ### How to Adapt This Query
 
@@ -37,6 +37,11 @@ In ClickFix and similar fake-CAPTCHA or troubleshooting social-engineering campa
 2. **Account Exclusions (`UserName!=`)**: Add developer or IT admin naming conventions if engineers frequently run `curl` or `irm` from `Win + R` or `cmd.exe`.
 3. **Domain/Package Exclusions (`CommandLine!=`)**: Replace `raw.githubusercontent.com/your-org/` with trusted internal script repositories or package managers used in your environment.
 4. **Broaden to Browser Parents**: If hunting for drive-by protocol handler abuse alongside `Win + R`, extend `ParentBaseFileName` to include `chrome.exe`, `msedge.exe`, and `firefox.exe`.
+
+### Known gaps
+
+* The package-manager exclusion is a plain text match. The same words before any `#`, for example in a chained command, still hide a row. Clear the exclusion if you want to see everything.
+* `-w 1` also hides the window, but it looks the same as the timeout in `ping -w 1`. It is not counted as a hidden window, so such a command is only reported when another pattern matches.
 
 ## Triage & Investigation Steps
 
