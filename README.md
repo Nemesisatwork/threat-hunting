@@ -50,7 +50,7 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-CQL-0002` | CQL | Defense Evasion | `T1218.011` | [Suspicious Rundll32 Proxy Execution](cql/defense-evasion/suspicious-living-off-the-land-rundll32.md) |
 | `TH-KQL-0003` | KQL | Persistence | `T1053.005` | [Suspicious Scheduled Task Creation from User-Writable Paths](kql/persistence/suspicious-scheduled-task-user-path.md) |
 | `TH-SPL-0003` | SPL | Lateral Movement | `T1047`, `T1021.006`, `T1569.002` | [Remote Execution via WMI, WinRM, or PsExec Spawning Shells/LOLBins](spl/lateral-movement/remote-exec-wmi-winrm-psexec.md) |
-| `TH-CQL-0003` | CQL | Command and Control | `T1204.004`, `T1059.001`, `T1105` | [ClickFix-Style User-Initiated Shell & Remote Payload Staging](cql/command-and-control/clickfix-runmru-powershell-c2.md) |
+| `TH-CQL-0003` | CQL | Command and Control | `T1204.004`, `T1059.001`, `T1105`, `T1218.007` | [ClickFix-Style User-Initiated Shell & Remote Payload Staging](cql/command-and-control/clickfix-runmru-powershell-c2.md) |
 | `TH-SPL-0004` | SPL | Initial Access | `T1190` | [NemesIIS, IIS2Bleed & IIS Forms-Auth Bypass Exploit Requests in IIS Logs](spl/initial-access/nemesiis-iis-exploit-requests.md) |
 | `TH-KQL-0004` | KQL | Initial Access | `T1190`, `T1505.003` | [NemesIIS Exploitation Footprint on IIS Servers](kql/initial-access/nemesiis-iis-w3wp-webshell.md) |
 | `TH-CQL-0004` | CQL | Execution | `T1127.001`, `T1059.003` | [NemesIIS Post-Exploitation from the IIS Worker Process](cql/execution/nemesiis-w3wp-msbuild-postexploit.md) |
@@ -78,6 +78,10 @@ Inside each platform folder, hunts are organized by **MITRE ATT&CK Enterprise Ta
 | `TH-KQL-0013` | KQL | Command and Control | `T1219`, `T1566.004`, `T1218.007`, `T1547.001` | [Quick Assist Session Followed by a Payload](kql/command-and-control/quick-assist-session-payload.md) |
 | `TH-CQL-0010` | CQL | Command and Control | `T1219`, `T1204.002` | [Rogue ScreenConnect Client - User-Run Installer or Hands-On Activity on an Unknown Relay](cql/command-and-control/rogue-screenconnect-client.md) |
 | `TH-SPL-0013` | SPL | Initial Access | `T1190`, `T1136.002`, `T1098.007` | [VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)](spl/initial-access/vcenter-vmdir-auth-bypass.md) |
+| `TH-KQL-0014` | KQL | Initial Access | `T1190`, `T1059`, `T1105` | [PaperCut NG/MF Server Exploitation - Commands Started and Code Files Written by pc-app](kql/initial-access/papercut-server-exploitation.md) |
+| `TH-SPL-0014` | SPL | Initial Access | `T1190` | [Halo2Shell Exploit Requests Against Self-Hosted HaloPSA and HaloITSM (CVE-2026-160777, CVE-2026-160778)](spl/initial-access/halo2shell-halopsa-exploit-requests.md) |
+| `TH-KQL-0015` | KQL | Persistence | `T1098.001`, `T1078.004` | [Application Adds a Credential to Another Application](kql/persistence/app-adds-credential-to-other-app.md) |
+| `TH-CQL-0011` | CQL | Command and Control | `T1572`, `T1090`, `T1059.006` | [Python Reverse Tunnel Client - Interpreter Started with --server and --uuid, or Hidden in a Shared Folder](cql/command-and-control/python-reverse-tunnel-client.md) |
 
 ---
 
