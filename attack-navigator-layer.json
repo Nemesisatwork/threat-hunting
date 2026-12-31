@@ -6,7 +6,7 @@
     "layer": "4.5"
   },
   "domain": "enterprise-attack",
-  "description": "Automated ATT&CK coverage map for 36 threat hunts (KQL: 13, SPL: 13, CQL: 10) across 45 techniques.",
+  "description": "Automated ATT&CK coverage map for 40 threat hunts (KQL: 15, SPL: 14, CQL: 11) across 50 techniques.",
   "filters": {
     "platforms": [
       "Windows",
@@ -140,9 +140,9 @@
     },
     {
       "techniqueID": "T1059",
-      "score": 3,
+      "score": 4,
       "color": "#08519c",
-      "comment": "TH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands",
+      "comment": "TH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0014 (KQL): PaperCut NG/MF Server Exploitation - Commands Started and Code Files Written by pc-app",
       "enabled": true,
       "metadata": [
         {
@@ -151,7 +151,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0005, TH-CQL-0006, TH-KQL-0005"
+          "value": "TH-CQL-0005, TH-CQL-0006, TH-KQL-0005, TH-KQL-0014"
         }
       ],
       "showSubtechniques": false
@@ -188,6 +188,24 @@
         {
           "name": "Hunts",
           "value": "TH-CQL-0004"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1059.006",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0011 (CQL): Python Reverse Tunnel Client - Interpreter Started with --server and --uuid, or Hidden in a Shared Folder",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0011"
         }
       ],
       "showSubtechniques": true
@@ -247,6 +265,24 @@
       "showSubtechniques": true
     },
     {
+      "techniqueID": "T1078.004",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0015 (KQL): Application Adds a Credential to Another Application",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0015"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
       "techniqueID": "T1087.002",
       "score": 1,
       "color": "#9ecae1",
@@ -260,6 +296,42 @@
         {
           "name": "Hunts",
           "value": "TH-SPL-0009"
+        }
+      ],
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1090",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0011 (CQL): Python Reverse Tunnel Client - Interpreter Started with --server and --uuid, or Hidden in a Shared Folder",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0011"
+        }
+      ],
+      "showSubtechniques": false
+    },
+    {
+      "techniqueID": "T1098.001",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-KQL-0015 (KQL): Application Adds a Credential to Another Application",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "KQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-KQL-0015"
         }
       ],
       "showSubtechniques": true
@@ -302,9 +374,9 @@
     },
     {
       "techniqueID": "T1105",
-      "score": 5,
+      "score": 6,
       "color": "#08519c",
-      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-CQL-0005 (CQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-CQL-0006 (CQL): Apache Roller XML-RPC RCE - Java App Server Spawning Recon, Download or Reverse Shells\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0014 (KQL): PaperCut NG/MF Server Exploitation - Commands Started and Code Files Written by pc-app\nTH-SPL-0002 (SPL): Certutil Web Download & Decode Abuse",
       "enabled": true,
       "metadata": [
         {
@@ -313,7 +385,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-CQL-0003, TH-CQL-0005, TH-CQL-0006, TH-KQL-0005, TH-SPL-0002"
+          "value": "TH-CQL-0003, TH-CQL-0005, TH-CQL-0006, TH-KQL-0005, TH-KQL-0014, TH-SPL-0002"
         }
       ],
       "showSubtechniques": false
@@ -392,9 +464,9 @@
     },
     {
       "techniqueID": "T1190",
-      "score": 10,
+      "score": 12,
       "color": "#08519c",
-      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-SPL-0004 (SPL): NemesIIS, IIS2Bleed & IIS Forms-Auth Bypass Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)\nTH-SPL-0013 (SPL): VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)",
+      "comment": "TH-KQL-0004 (KQL): NemesIIS Exploitation Footprint on IIS Servers\nTH-KQL-0005 (KQL): Vite Dev Server RCE - Node.js Spawning Recon or Download Commands\nTH-KQL-0006 (KQL): Drupal Fail2Install - Web Server Writing settings.php or PHP Web Shells\nTH-KQL-0014 (KQL): PaperCut NG/MF Server Exploitation - Commands Started and Code Files Written by pc-app\nTH-SPL-0004 (SPL): NemesIIS, IIS2Bleed & IIS Forms-Auth Bypass Exploit Requests in IIS Logs\nTH-SPL-0005 (SPL): Vite Dev Server Exploit Requests (CVE-2026-140097)\nTH-SPL-0006 (SPL): Drupal Fail2Install Installer Re-Entry (CVE-2026-132165)\nTH-SPL-0007 (SPL): TeamCity Rogue Build-Agent Registration (CVE-2026-136858)\nTH-SPL-0011 (SPL): Mitel MiCollab Exploitation - AWV CGI Abuse, vcs_conf_schedule Injection and Web Shells under /pictures or /slides\nTH-SPL-0012 (SPL): Veeam Service Provider Console Exploitation - Agent Impersonation, Path Traversal File Writes and Service Shell Spawns (CVE-2026-58073, CVE-2026-58072)\nTH-SPL-0013 (SPL): VMware vCenter Directory Service Auth Bypass and Rogue SSO Administrators (CVE-2026-123903, CVE-2026-123890)\nTH-SPL-0014 (SPL): Halo2Shell Exploit Requests Against Self-Hosted HaloPSA and HaloITSM (CVE-2026-160777, CVE-2026-160778)",
       "enabled": true,
       "metadata": [
         {
@@ -403,7 +475,7 @@
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007, TH-SPL-0011, TH-SPL-0012, TH-SPL-0013"
+          "value": "TH-KQL-0004, TH-KQL-0005, TH-KQL-0006, TH-KQL-0014, TH-SPL-0004, TH-SPL-0005, TH-SPL-0006, TH-SPL-0007, TH-SPL-0011, TH-SPL-0012, TH-SPL-0013, TH-SPL-0014"
         }
       ],
       "showSubtechniques": false
@@ -446,18 +518,18 @@
     },
     {
       "techniqueID": "T1218.007",
-      "score": 1,
-      "color": "#9ecae1",
-      "comment": "TH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
+      "score": 2,
+      "color": "#4292c6",
+      "comment": "TH-CQL-0003 (CQL): ClickFix-Style User-Initiated Shell & Remote Payload Staging\nTH-KQL-0013 (KQL): Quick Assist Session Followed by a Payload",
       "enabled": true,
       "metadata": [
         {
           "name": "Platforms",
-          "value": "KQL"
+          "value": "CQL, KQL"
         },
         {
           "name": "Hunts",
-          "value": "TH-KQL-0013"
+          "value": "TH-CQL-0003, TH-KQL-0013"
         }
       ],
       "showSubtechniques": true
@@ -839,6 +911,24 @@
         }
       ],
       "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1572",
+      "score": 1,
+      "color": "#9ecae1",
+      "comment": "TH-CQL-0011 (CQL): Python Reverse Tunnel Client - Interpreter Started with --server and --uuid, or Hidden in a Shared Folder",
+      "enabled": true,
+      "metadata": [
+        {
+          "name": "Platforms",
+          "value": "CQL"
+        },
+        {
+          "name": "Hunts",
+          "value": "TH-CQL-0011"
+        }
+      ],
+      "showSubtechniques": false
     }
   ],
   "gradient": {
